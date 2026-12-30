@@ -16,6 +16,7 @@ static struct pw_stream *input, *output;
 static int16_t ring[8192];
 static uint32_t head, tail, limit;
 static void quit_loop(void *unused) { pw_main_loop_quit(loop); }
+static void on_signal(void *unused, int sig) { quit_loop(NULL); }
 
 static void state(void *data, enum pw_stream_state old, enum pw_stream_state now, const char *error) {
     if (now == PW_STREAM_STATE_ERROR ||
@@ -107,7 +108,7 @@ int main(int argc, char **argv) {
             PW_STREAM_FLAG_AUTOCONNECT|PW_STREAM_FLAG_MAP_BUFFERS|PW_STREAM_FLAG_DONT_RECONNECT,&fmt,1)<0 ||
         pw_stream_connect(output,PW_DIRECTION_OUTPUT,PW_ID_ANY,
             PW_STREAM_FLAG_MAP_BUFFERS,&fmt,1)<0) return 6;
-    pw_loop_add_signal(l,SIGTERM,quit_loop,NULL);
+    pw_loop_add_signal(l,SIGTERM,on_signal,NULL);
     struct spa_source *io = pw_loop_add_io(l,0,SPA_IO_IN|SPA_IO_HUP|SPA_IO_ERR,false,receive_pcm,NULL);
     if (!io) return 7;
     pw_main_loop_run(loop);

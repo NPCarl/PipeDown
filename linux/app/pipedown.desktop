@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=PipeDown
+Name=PipeDown Studio
 Comment=Filter microphone audio locally and publish a virtual microphone
 Exec=pipedown
 Icon=io.github.pipedown.Linux

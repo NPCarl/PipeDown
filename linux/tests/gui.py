@@ -1,46 +1,68 @@
-"""Exercise GTK in a disposable profile without opening a physical mic."""
-import sys
+"""Test real GTK4 widgets and the test lab without a physical microphone."""
 import json
+import os
+import subprocess
+import sys
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import patch
-from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'app'))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 import ui
 
-app = ui.Gtk.Application(application_id='io.github.pipedown.Test')
+app = ui.Studio()
 app.register()
 failures = []
-sys.excepthook = lambda *exc: failures.append(exc)
-with tempfile.TemporaryDirectory() as folder, patch.object(ui.Panel, 'scan'):
-    ui.SETTINGS = Path(folder)/'settings.json'
-    ui.ENGINE = Path(folder)/'engine'
+def report(*exc):
+    failures.append(exc)
+    sys.__excepthook__(*exc)
+sys.excepthook = report
+
+def tick(seconds):
+    end = time.monotonic()+seconds
+    while time.monotonic()<end:
+        ui.GLib.MainContext.default().iteration(False)
+        time.sleep(.002)
+
+with tempfile.TemporaryDirectory() as tmp, patch.object(ui.Panel,'scan'), patch.object(ui.Panel,'subscribe'):
+    ui.SETTINGS = Path(tmp)/'settings.json'
+    ui.audio.ENGINE = Path(tmp)/'Engine'
+    ui.audio.PROFILE = Path(tmp)/'profile.json'
     ui.SETTINGS.write_text('{"source":"usb","ai":false}')
-    panel = ui.Panel(app)
-    panel.devices({'webcam': 'Camera mic'}, '')
+    app.activate()
+    panel = app.panel
+    panel.discovered({'webcam':'Other microphone'},'PulseAudio','')
     assert not panel.start.get_sensitive()
-    assert not panel.source.get_active_id()
-    panel.devices({'webcam': 'Camera mic', 'usb':'Desk mic'}, '')
-    assert panel.source.get_active_id() == 'usb'
+    panel.discovered({'webcam':'Other microphone','usb':'USB microphone'},'PulseAudio','')
     assert panel.start.get_sensitive()
-    assert not panel.switcher.get_visible()
-    panel.backend.set_active(1)
+    panel.backend.set_selected(1)
     assert not panel.start.get_sensitive()
-    assert panel.switcher.get_visible()
-    panel.tabs.set_visible_child_name('Voices')
-    panel.backend.set_active(0)
-    assert panel.tabs.get_visible_child_name() == 'Sound'
-    panel.compact.set_active(True)
-    assert not panel.tabs.get_visible() and not panel.scroll.get_visible()
-    panel.compact.set_active(False)
-    assert panel.tabs.get_visible()
-    panel.keypress(None, SimpleNamespace(state=ui.Gdk.ModifierType.CONTROL_MASK, keyval=ui.Gdk.KEY_m))
-    assert panel.mute.get_active()
-    panel.source.set_active_id('webcam')
-    panel.update('OutputGainDb', 2.5)
-    panel.destroy()
+    panel.backend.set_selected(0)
+    panel.compact_view()
+    assert not panel.stack.get_visible()
+    panel.compact_view()
+    assert panel.stack.get_visible()
+    panel.toggle_mute()
+    panel.quick.set_selected(3)
+    for i,b in enumerate(panel.nav):
+        b.set_active(True)
+        tick(.18)
+        assert panel.stack.get_visible_child_name()==str(i)
+    if os.getenv('STUDIO_PREVIEW'):
+        for index in (0,1,2):
+            panel.nav[index].set_active(True)
+            tick(.4)
+            subprocess.run(['import','-window','root','-trim','studio-'+str(index)+'.png'],check=True)
+    panel.nav[1].set_active(True)
+    with patch.object(ui.studio.Audition,'capture',return_value=bytes(96000)):
+        panel.test('record')
+        tick(1)
+    assert panel.fx_btn.get_sensitive() and panel.raw_btn.get_sensitive()
+    panel.clear_take()
+    assert not panel.raw
+    panel.quit_app()
     saved = json.loads(ui.SETTINGS.read_text())
-    assert saved['mute'] and saved['source']=='webcam' and saved['OutputGainDb']==2.5
-    assert not failures, failures
-print('GTK panel, saved device, compact view, engine selection, shortcuts and persistence passed')
+    assert saved['mute'] and saved['source']=='usb'
+    assert not failures,failures
+print('GTK4 and Libadwaita: all six views, controls, device selection and test reprocessing passed')

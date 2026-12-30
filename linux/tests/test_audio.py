@@ -17,7 +17,7 @@ import audio
 class TestAudio(unittest.TestCase):
     def test_gtk_import(self):
         import ui
-        self.assertEqual(ui.Gtk.MAJOR_VERSION, 3)
+        self.assertEqual(ui.Gtk.MAJOR_VERSION, 4)
 
     def test_levels(self):
         self.assertEqual(audio.level(bytes(960)), -72)

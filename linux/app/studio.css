@@ -1,0 +1,22 @@
+.rail { background-color: alpha(@window_fg_color,.036); border-right: 1px solid alpha(@window_fg_color,.10); }
+.brand { font-size: 18px; font-weight: 800; letter-spacing: -0.6px; }
+.eyebrow { font-size: 10px; font-weight: 800; letter-spacing: 1.6px; }
+.nav { padding: 12px; border-radius: 10px; }
+.nav:checked { color: @accent_color; background-color: alpha(@accent_color, .13); }
+.readout { font-feature-settings: "tnum"; font-size: 12px; font-weight: 600; }
+.scope { background: linear-gradient(115deg,#101a2b,#132c39); color: #edfaff; border-radius: 18px; padding: 18px; }
+.scope .in { color: #8eb7ff; }
+.scope .out { color: #67f5cb; }
+.scope .quiet { color: #afc2d5; }
+.scope .hot { color: #ff9e8e; }
+.pod { padding: 14px 16px; border-radius: 14px; }
+.line { padding: 3px 0; }
+.caption { font-size: 12px; }
+.hero { font-weight: 800; font-size: 27px; letter-spacing: -1px; }
+button.transport { padding: 9px 20px; border-radius: 24px; font-weight: 700; }
+button.listen { padding: 14px 10px; border-radius: 12px; }
+.status { border-radius: 20px; padding: 5px 11px; background: alpha(@window_fg_color,.08); font-size: 12px; font-weight: bold; }
+.status.live { background: alpha(#28c68e,.17); }
+.status.muted { background: alpha(#ff8a64,.22); }
+scale trough { min-height: 5px; }
+progressbar trough, progressbar progress { min-height: 6px; border-radius: 6px; }
