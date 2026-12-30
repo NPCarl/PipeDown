@@ -16,6 +16,9 @@ from pathlib import Path
 
 DATA = Path(os.getenv('XDG_DATA_HOME') or Path.home()/'.local/share')/'pipedown'
 ENGINE = DATA/'ai/Engine'
+BUNDLED = Path(__file__).resolve().parent/'ai/Engine'
+if BUNDLED.is_file():
+    ENGINE = BUNDLED
 PROFILE = DATA/'profiles.json'
 SOURCE = 'pipedown_mic'
 DEFAULT = dict(UniversalVoiceMode=True, ActivePreset=1, TonePreset=0, MicType=2,

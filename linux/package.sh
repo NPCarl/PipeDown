@@ -5,6 +5,11 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir"/{DEBIAN,usr/bin,usr/lib/pipedown,usr/share/{applications,doc/pipedown}}
 cp -r ../Dsp app/{*.cs,*.csproj,*.py,build-ai} "$dir/usr/lib/pipedown/"
+if [[ -n ${PIPEDOWN_AI:-} ]]; then
+    "$PIPEDOWN_AI/Engine" --check
+    cp -rL "$PIPEDOWN_AI" "$dir/usr/lib/pipedown/ai"
+    chmod -R a+rX "$dir/usr/lib/pipedown/ai"
+fi
 chmod 755 "$dir"/usr/lib/pipedown/{ui.py,build-ai}
 ln -s ../lib/pipedown/ui.py "$dir/usr/bin/pipedown"
 ln -s ../lib/pipedown/build-ai "$dir/usr/bin/pipedown-build-ai"
