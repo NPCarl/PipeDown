@@ -11,10 +11,10 @@
 <g font-family="DejaVu Sans,Arial,sans-serif">
 <g font-size="16" font-weight="bold" fill="#70f0d6" letter-spacing="3">
 <path d="M52 52v12m7-19v26m7-32v38m7-28v18m7-12v6" stroke="#70f0d6" stroke-width="4" stroke-linecap="round"/>
-<text x="99" y="64">LINUX PREVIEW</text></g>
+<text x="99" y="64">STUDIO  /  LINUX</text></g>
 <text x="45" y="150" font-size="81" letter-spacing="-4" font-weight="bold" fill="#f7fafc">PipeDown</text>
 <text x="51" y="197" font-size="24" fill="#ccdbec">Local AI microphone filter</text>
-<text x="52" y="230" font-size="16" fill="#93afca">48 kHz  ·  CPU processing  ·  GTK 3</text>
+<text x="52" y="230" font-size="16" fill="#93afca">48 kHz  ·  CPU processing  ·  GTK 4</text>
 <g font-size="13" font-weight="bold" letter-spacing="2">
 <text x="551" y="32" fill="#b4bedc">MIC INPUT</text>
 <text x="551" y="159" fill="#65e6dd">VIRTUAL MIC</text>
