@@ -39,6 +39,10 @@ def inputs():
             and r.get('monitor_of_sink') in (None, 'n/a', 4294967295, '4294967295')}
 
 
+class CleanupError(RuntimeError):
+    pass
+
+
 @contextmanager
 def virtual():
     runtime = os.environ['XDG_RUNTIME_DIR']
@@ -76,10 +80,29 @@ def virtual():
             finally:
                 os.close(fd)
         finally:
+            # Never unload a reused module ID belonging to another client.
             modules = json.loads(pulse('-f', 'json', 'list', 'modules'))
-            if any(str(m['index']) == module and m['name'] == 'module-pipe-source'
-                   and fifo in str(m.get('argument')) for m in modules):
+            owned = any(str(m['index']) == module and m['name'] == 'module-pipe-source'
+                        and fifo in str(m.get('argument') or m.get('arguments'))
+                        for m in modules)
+            if not owned:
+                # Some pactl builds omit module arguments from the JSON view.
+                rows = (line.split(None, 2) for line in
+                        (pulse('list', 'short', 'modules') or '').splitlines())
+                owned = any(len(row) == 3 and row[:2] == [module, 'module-pipe-source']
+                            and fifo in row[2] for row in rows)
+            if owned:
                 pulse('unload-module', module)
+                # Removal can be asynchronous. Do not report Stopped prematurely.
+                deadline = time.monotonic() + 3
+                while any(r['name'] == SOURCE for r in
+                          json.loads(pulse('-f', 'json', 'list', 'sources'))):
+                    if time.monotonic() >= deadline:
+                        raise CleanupError('Audio server did not remove the virtual microphone')
+                    time.sleep(.05)
+            elif any(r['name'] == SOURCE for r in
+                     json.loads(pulse('-f', 'json', 'list', 'sources'))):
+                raise CleanupError('Cannot verify ownership of virtual microphone. See README for recovery.')
 
 
 def terminate(child):
@@ -240,7 +263,7 @@ class Session(threading.Thread):
                         self.send('meter', level(block), level(out), engine.info, drops)
                         last = self.beat
         except Exception as exc:
-            if not self.halt.is_set():
+            if not self.halt.is_set() or isinstance(exc, CleanupError):
                 error = str(exc)
         finally:
             self.send('done', error)
