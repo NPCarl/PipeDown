@@ -1,6 +1,6 @@
 <div align="center">
   <img src="Assets/linux-overview.svg" width="1040" alt="PipeDown for Linux — local AI microphone filtering at 48 kHz" />
-  <p><a href="#install-on-ubuntu"><strong>Install on Ubuntu</strong></a> &nbsp; · &nbsp; <a href="https://github.com/NPCarl/PipeDown/tree/linux-port/linux">Linux source</a> &nbsp; · &nbsp; <a href="https://github.com/NPCarl/PipeDown/blob/linux-port/linux/README.md">User guide</a> &nbsp; · &nbsp; <a href="https://github.com/NPCarl/PipeDown/actions/workflows/linux.yml?query=branch%3Alinux-port">Builds</a></p>
+  <p><a href="https://github.com/NPCarl/PipeDown/releases/download/linux-v0.3.2/PipeDown-Studio-0.3.2-amd64.deb"><strong>Download 0.3.2 · Ubuntu amd64</strong></a> &nbsp; · &nbsp; <a href="https://github.com/NPCarl/PipeDown/tree/linux-port/linux">Linux source</a> &nbsp; · &nbsp; <a href="https://github.com/NPCarl/PipeDown/blob/linux-port/linux/README.md">User guide</a> &nbsp; · &nbsp; <a href="https://github.com/NPCarl/PipeDown/actions/workflows/linux.yml?query=branch%3Alinux-port">Builds</a></p>
 </div>
 
 **PipeDown Studio** turns your microphone into a filtered input for Discord, OBS, browsers, and recording apps. Reduce fan noise and keyboard clicks, or enroll your voice to help separate it from other speakers in the room. Audio processing runs locally on your CPU.
@@ -9,13 +9,18 @@ This is an unofficial Linux preview of [Timothy Hoogland’s PipeDown](https://g
 
 ## Install on Ubuntu
 
-For Ubuntu x86-64, download **PipeDown-Ubuntu-amd64** from the [Studio build](https://github.com/NPCarl/PipeDown/actions/runs/52718839557) while signed into GitHub. Extract the archive and run these commands in the extracted folder. The unsigned package includes the AI models and CPU runtime.
+[Linux preview 0.3.2](https://github.com/NPCarl/PipeDown/releases/tag/linux-v0.3.2) fixes device monitoring during app detection and keeps Test Lab responsive when playback disconnects.
+
+**[Download PipeDown Studio 0.3.2 for Ubuntu x86-64](https://github.com/NPCarl/PipeDown/releases/download/linux-v0.3.2/PipeDown-Studio-0.3.2-amd64.deb)** · [SHA256SUMS](https://github.com/NPCarl/PipeDown/releases/download/linux-v0.3.2/SHA256SUMS) · [Release notes](https://github.com/NPCarl/PipeDown/releases/tag/linux-v0.3.2)
+
+Quit any running copy of PipeDown. Save the Debian package and checksum file in the same folder, then open a terminal there.
 
 ```bash
-sha256sum -c SHA256SUMS
-sudo apt install ./pipedown-linux-amd64.deb
+sha256sum -c SHA256SUMS && sudo apt install ./PipeDown-Studio-0.3.2-amd64.deb
 pipedown
 ```
+
+The unsigned package includes the AI models and CPU runtime. The checksum verifies download integrity.
 
 Studio uses native PipeWire or PulseAudio. Keep PipeWire-Pulse enabled on PipeWire desktops for device discovery, app rules and test playback.
 
@@ -68,6 +73,6 @@ To try **My Voice**, open **Isolation → Enroll me** before joining a call. Rea
 
 ## Verification
 
-The [Ubuntu 24.04 workflow](https://github.com/NPCarl/PipeDown/actions/runs/52718839557) checks GTK 4 and Libadwaita, both audio paths with synthetic devices, mute, teardown, A/B playback, and AI processing. Physical microphone quality, speaker echo removal, and latency on your hardware need a listening test.
+[All four checks passed for 0.3.2](https://github.com/NPCarl/PipeDown/actions/runs/52723429141). Ubuntu 24.04 tests cover PipeWire and PulseAudio. Ubuntu 26.04 tests install the full AI package and exercise the GTK controls with virtual audio devices. The tests cover device changes during app detection, playback cancellation, restart and shutdown. Use Test Lab to check how your physical microphone sounds.
 
 [Build and test](https://github.com/NPCarl/PipeDown/blob/linux-port/linux/README.md#build-and-test) · [Troubleshooting](https://github.com/NPCarl/PipeDown/blob/linux-port/linux/README.md#troubleshooting-and-removal) · [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt) · [Upstream project](https://github.com/houseofbugs/PipeDown)
