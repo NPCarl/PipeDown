@@ -4,6 +4,7 @@ import json
 import math
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -948,6 +949,22 @@ if __name__=='__main__':
     GLib.set_prgname('io.github.pipedown.Linux')
     GLib.set_application_name('PipeDown Studio')
     app = Studio()
+    # GLibUnix is available on newer desktops. Older typelib versions
+    # can expose the namespace without the signal_add function.
+    try:
+        gi.require_version('GLibUnix', '2.0')
+        from gi.repository import GLibUnix
+        add_signal = GLibUnix.signal_add
+    except (ValueError, ImportError, AttributeError):
+        add_signal = GLib.unix_signal_add
+
+    def shutdown(*_):
+        if app.panel:
+            app.panel.quit_app()
+        else:
+            app.quit()
+        return GLib.SOURCE_REMOVE
+
     for sig in (signal.SIGTERM,signal.SIGINT):
-        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT,sig,lambda:app.panel and app.panel.quit_app())
+        add_signal(GLib.PRIORITY_DEFAULT, sig, shutdown)
     sys.exit(app.run(sys.argv))
