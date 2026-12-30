@@ -1,4 +1,4 @@
-# PipeDown for Linux · 1.3.0 Linux preview 0.1
+# PipeDown for Linux · 1.3.0 Linux preview 0.2
 
 Unofficial port for Ubuntu 26.04 x86-64. Based on Timothy Hoogland's
 [PipeDown](https://github.com/houseofbugs/PipeDown/tree/fae138d53c9da38fa0b0f68c078eaed3caa3bce0)
@@ -51,6 +51,25 @@ source. Some sound servers may reroute capture before the disconnect check.
 For privacy use hardware mute. Speaker filtering can miss or suppress words.
 Enroll off-call. Output is silenced during enrollment and for about a second
 afterward. Previously queued audio may still play briefly.
+
+## Desktop controls
+
+The header bar keeps Start and Mute available on every page. The meters
+show peak levels and change color near clipping. Hover over the sample
+rate for the skipped-block count. AI-only pages appear when you select
+the AI engine.
+
+| Shortcut while focused | Action |
+| --- | --- |
+| Ctrl+Enter | Start or stop processing |
+| Ctrl+M | Mute or unmute the virtual microphone |
+| Ctrl+K | Switch between full and compact views |
+
+PipeDown listens for changes to the audio server's device list. When a
+saved microphone is missing, reconnect it or choose a replacement. After
+a disconnect, check the input and press Start again. Devices and settings
+are remembered between launches. Compact mode requests always-on-top
+where supported by the desktop.
 
 ## What is included
 

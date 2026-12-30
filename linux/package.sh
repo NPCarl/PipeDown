@@ -8,12 +8,13 @@ cp -r ../Dsp app/{*.cs,*.csproj,*.py,build-ai} "$dir/usr/lib/pipedown/"
 chmod 755 "$dir"/usr/lib/pipedown/{ui.py,build-ai}
 ln -s ../lib/pipedown/ui.py "$dir/usr/bin/pipedown"
 ln -s ../lib/pipedown/build-ai "$dir/usr/bin/pipedown-build-ai"
-cp app/pipedown.desktop "$dir/usr/share/applications/"
+install -Dm644 app/pipedown.desktop "$dir/usr/share/applications/io.github.pipedown.Linux.desktop"
+install -Dm644 app/io.github.pipedown.Linux.svg "$dir/usr/share/icons/hicolor/scalable/apps/io.github.pipedown.Linux.svg"
 cp ../LICENSE "$dir/usr/share/doc/pipedown/copyright"
 cp README.md ../THIRD_PARTY_NOTICES.txt "$dir/usr/share/doc/pipedown/"
 cat > "$dir/DEBIAN/control" <<'CONTROL'
 Package: pipedown
-Version: 1.3.0~linux0.1
+Version: 1.3.0~linux0.2
 Section: sound
 Priority: optional
 Architecture: amd64
