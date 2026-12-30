@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="270" viewBox="0 0 1040 270" role="img" aria-labelledby="title desc">
+<title id="title">PipeDown for Linux</title>
+<desc id="desc">An illustrative microphone waveform with room noise above the filtered virtual microphone signal.</desc>
+<defs>
+ <linearGradient id="bg" x2="1" y2=".3"><stop stop-color="#101727"/><stop offset="1" stop-color="#102639"/></linearGradient>
+ <linearGradient id="voice"><stop stop-color="#4fd9ff"/><stop offset="1" stop-color="#75ffca"/></linearGradient>
+ <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".9" fill="#94c7dd" opacity=".21"/></pattern>
+</defs>
+<rect width="1040" height="270" rx="22" fill="url(#bg)"/>
+<rect x="520" width="510" height="270" fill="url(#grid)"/>
+<g font-family="DejaVu Sans,Arial,sans-serif">
+<g font-size="16" font-weight="bold" fill="#70f0d6" letter-spacing="3">
+<path d="M52 52v12m7-19v26m7-32v38m7-28v18m7-12v6" stroke="#70f0d6" stroke-width="4" stroke-linecap="round"/>
+<text x="99" y="64">LINUX PREVIEW</text></g>
+<text x="45" y="150" font-size="81" letter-spacing="-4" font-weight="bold" fill="#f7fafc">PipeDown</text>
+<text x="51" y="197" font-size="24" fill="#ccdbec">Local AI microphone filter</text>
+<text x="52" y="230" font-size="16" fill="#93afca">48 kHz  ·  CPU processing  ·  GTK 3</text>
+<g font-size="13" font-weight="bold" letter-spacing="2">
+<text x="551" y="32" fill="#b4bedc">MIC INPUT</text>
+<text x="551" y="159" fill="#65e6dd">VIRTUAL MIC</text>
+</g></g>
+<g stroke-width="3.4" stroke-linecap="round">
+<path stroke="#a2add2" d="M553 82v10 M559 76v22 M565 72v30 M571 73v28 M577 77v20 M583 81v12 M589 74v26 M595 71v32 M601 69v36 M607 77v20 M613 71v32 M619 69v36 M625 60v54 M631 59v56 M637 68v38 M643 59v56 M649 72v30 M655 54v66 M661 70v34 M667 68v38 M673 72v30 M679 68v38 M685 67v40 M691 73v28 M697 75v24 M703 78v18 M709 62v50 M715 66v42 M721 58v58 M727 63v48 M733 60v54 M739 42v90 M745 64v46 M751 42v90 M757 77v20 M763 52v70 M769 62v50 M775 61v52 M781 68v38 M787 78v18 M793 70v34 M799 72v30 M805 68v38 M811 76v22 M817 72v30 M823 67v40 M829 62v50 M835 58v58 M841 71v32 M847 58v58 M853 73v28 M859 54v66 M865 68v38 M871 69v36 M877 72v30 M883 69v36 M889 68v38 M895 74v26 M901 79v16 M907 78v18 M913 73v28 M919 72v30 M925 75v24 M931 81v12 M937 77v20 M943 73v28 M949 72v30 M955 76v22 M961 82v10 M967 76v22 M973 72v30 M979 73v28"/>
+<path stroke="url(#voice)" d="M553 208v4 M559 208v4 M565 208v4 M571 208v4 M577 208v4 M583 208v4 M589 207v6 M595 207v6 M601 204v12 M607 207v6 M613 199v22 M619 202v16 M625 196v28 M631 194v32 M637 198v24 M643 188v44 M649 206v8 M655 190v40 M661 204v12 M667 197v26 M673 202v16 M679 203v14 M685 203v14 M691 206v8 M697 203v14 M703 208v4 M709 197v26 M715 202v16 M721 191v38 M727 190v40 M733 191v38 M739 177v66 M745 200v20 M751 174v72 M757 203v14 M763 184v52 M769 198v24 M775 196v28 M781 199v22 M787 205v10 M793 203v14 M799 208v4 M805 203v14 M811 206v8 M817 200v20 M823 200v20 M829 198v24 M835 192v36 M841 201v18 M847 187v46 M853 207v6 M859 190v40 M865 202v16 M871 198v24 M877 202v16 M883 204v12 M889 204v12 M895 207v6 M901 207v6 M907 208v4 M913 208v4 M919 208v4 M925 208v4 M931 208v4 M937 208v4 M943 208v4 M949 208v4 M955 208v4 M961 208v4 M967 208v4 M973 208v4 M979 208v4"/>
+</g>
+</svg>

@@ -6,9 +6,11 @@ under MIT. This distribution has no upstream endorsement.
 
 ## Install
 
-Clone this fork and open a terminal in the linux directory.
+Clone the Linux branch and run the installer from your desktop session.
 
 ```sh
+git clone --depth 1 --branch linux-port https://github.com/NPCarl/PipeDown.git
+cd PipeDown/linux
 bash install.sh --ai
 ```
 
@@ -114,12 +116,7 @@ Close the app before rebuilding or removing it. Remove with
 
 ## Verification status
 
-Passed in the packaging sandbox on Debian amd64: Python tests with real
-SpeexDSP, GTK imports, synthetic signals, mute, IPC framing, FIFO lifecycle
-and simulated device failures. The environment disallowed audio-server
-sockets and lacked a graphical session, .NET SDK and Rust compiler. AI build,
-GTK window, live routing, latency, speaker recognition and desktop behavior
-remain unverified. This is a preview, not a production release.
+[GitHub Actions on Ubuntu 24.04](https://github.com/NPCarl/PipeDown/actions/runs/52701020891) passed all 10 unit tests, GTK startup and compact mode, the AI build and 400 synthetic audio blocks, PulseAudio routing, mute, source removal, and Debian packaging. These checks use synthetic signals. Testing with physical microphones and PipeWire on Ubuntu 26.04 is still needed.
 
 Run from the linux directory with the application closed:
 
@@ -135,5 +132,4 @@ processor, checks mute, then removes its modules. Use an idle test session.
 A forced process kill can prevent cleanup. AI installation runs native model
 initialization, 300 DSP blocks and a separate IPC and enrollment-cancel
 check. Test real speech, overlap, USB disconnect, mute, re-enrollment,
-and long calls before relying on this for daily use. A GitHub Actions
-workflow is supplied for future testing and has not run here.
+and long calls before relying on this for daily use.
