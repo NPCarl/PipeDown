@@ -80,29 +80,36 @@ def virtual():
             finally:
                 os.close(fd)
         finally:
-            # Never unload a reused module ID belonging to another client.
-            modules = json.loads(pulse('-f', 'json', 'list', 'modules'))
-            owned = any(str(m['index']) == module and m['name'] == 'module-pipe-source'
-                        and fifo in str(m.get('argument') or m.get('arguments'))
-                        for m in modules)
-            if not owned:
-                # Some pactl builds omit module arguments from the JSON view.
-                rows = (line.split(None, 2) for line in
-                        (pulse('list', 'short', 'modules') or '').splitlines())
-                owned = any(len(row) == 3 and row[:2] == [module, 'module-pipe-source']
-                            and fifo in row[2] for row in rows)
-            if owned:
-                pulse('unload-module', module)
-                # Removal can be asynchronous. Do not report Stopped prematurely.
-                deadline = time.monotonic() + 3
-                while any(r['name'] == SOURCE for r in
-                          json.loads(pulse('-f', 'json', 'list', 'sources'))):
-                    if time.monotonic() >= deadline:
-                        raise CleanupError('Audio server did not remove the virtual microphone')
-                    time.sleep(.05)
-            elif any(r['name'] == SOURCE for r in
-                     json.loads(pulse('-f', 'json', 'list', 'sources'))):
-                raise CleanupError('Cannot verify ownership of virtual microphone. See README for recovery.')
+            try:
+                remove_source(module, fifo)
+            except Exception as exc:
+                raise CleanupError(f'Virtual microphone cleanup failed: {exc}') from exc
+
+
+def remove_source(module, fifo):
+    # Short listings have stable ID, name and argument columns. Check the
+    # unique FIFO too, in case the server restarted and reused the ID.
+    rows = (pulse('list', 'short', 'modules') or '').splitlines()
+    owned = False
+    for line in rows:
+        fields = line.split(None, 2)
+        if fields[:2] == [module, 'module-pipe-source'] and len(fields) == 3:
+            owned = fifo in fields[2]
+            break
+    if not owned:
+        modules = json.loads(pulse('-f', 'json', 'list', 'modules'))
+        owned = any(str(m.get('index')) == module and m.get('name') == 'module-pipe-source'
+                    and fifo in str(m.get('argument') or m.get('arguments'))
+                    for m in modules)
+    if owned:
+        pulse('unload-module', module)
+    deadline = time.monotonic() + 3
+    while any(r['name'] == SOURCE for r in json.loads(pulse('-f', 'json', 'list', 'sources'))):
+        if not owned:
+            raise CleanupError('Cannot verify module ownership. See README for recovery.')
+        if time.monotonic() >= deadline:
+            raise CleanupError('Audio server did not remove the virtual microphone')
+        time.sleep(.05)
 
 
 def terminate(child):
