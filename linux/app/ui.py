@@ -11,6 +11,9 @@ import time
 from collections import deque
 from pathlib import Path
 
+# Prefer the software renderer for stable waveform drawing on mixed-GPU desktops.
+os.environ.setdefault("GSK_RENDERER", "cairo")
+
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
@@ -165,13 +168,14 @@ class Panel(Adw.ApplicationWindow):
         self.ai = bool(saved.get('ai',audio.ENGINE.is_file()))
         if not self.ai or not audio.PROFILE.exists():
             self.config['UniversalVoiceMode'] = True
-        self.selected = saved.get('source','')
+        self.selected = saved.get('source','') if isinstance(saved.get('source'),str) else ''
         self.muted = bool(saved.get('mute',False))
         self.background = bool(saved.get('background',False))
-        self.rules = [r for r in saved.get('rules',[]) if isinstance(r,list) and len(r)==2 and
-                      isinstance(r[0],str) and r[1] in studio.PRESETS]
+        self.rules = [r for r in (saved.get('rules') if isinstance(saved.get('rules'),list) else []) if isinstance(r,list) and len(r)==2 and
+                      isinstance(r[0],str) and isinstance(r[1],str) and r[1] in studio.PRESETS]
         self.override = None
-        self.session = self.job = self.pending = None
+        self.session = self.job = self.app_query = None
+        self.device_buffer = b''
         self.raw = self.processed = b''
         self.suggestion = None
         self.closed = self.closing = self.syncing = self.scanning = False
@@ -639,7 +643,7 @@ class Panel(Adw.ApplicationWindow):
 
     def event(self,kind,*args):
         if kind=='done':
-            self.session = None
+            self.session = self.app_query = None
             self.recording = False
             self.override = None
             self.clients.set_text('Start the microphone to see connected apps.')
@@ -718,6 +722,7 @@ class Panel(Adw.ApplicationWindow):
             self.quit_app()
             return
         if error:
+            self.progress.set_fraction(0)
             self.lab_text.set_text(error)
         elif action=='record':
             self.raw = value
@@ -760,6 +765,7 @@ class Panel(Adw.ApplicationWindow):
         self.levels(-72,-72)
         self.scope.show_take(None,None)
         self.refresh()
+
     def subscribe(self):
         # Listen to source changes instead of running pactl for every heartbeat.
         try:
@@ -767,7 +773,7 @@ class Panel(Adw.ApplicationWindow):
                                               env=dict(os.environ, LC_ALL='C'), stderr=subprocess.DEVNULL)
             fd = self.subscriber.stdout.fileno()
             os.set_blocking(fd, False)
-            self.pending = b''
+            self.device_buffer = b''
             self.subscription = GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT,
                 GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.device_event)
         except OSError:
@@ -786,7 +792,7 @@ class Panel(Adw.ApplicationWindow):
             self.retry = time.monotonic()+5
             self.scan()
             return False
-        *lines, self.pending = (self.pending+chunk).split(b'\n')
+        *lines, self.device_buffer = (self.device_buffer+chunk).split(b'\n')
         if any(b'on source ' in line or b'on server ' in line for line in lines):
             self.scan()
         return True
@@ -839,7 +845,9 @@ class Panel(Adw.ApplicationWindow):
 
     def check_apps(self):
         session = self.session
-        self.pending = session
+        if session is None or self.app_query is not None:
+            return
+        self.app_query = session
         def worker():
             try:
                 result = studio.clients()
@@ -849,7 +857,9 @@ class Panel(Adw.ApplicationWindow):
         threading.Thread(target=worker,daemon=True).start()
 
     def detected(self,session,names):
-        self.pending = None
+        if self.app_query is not session:
+            return
+        self.app_query = None
         if self.closed or session is not self.session:
             return
         self.clients.set_text('App detection unavailable' if names is None else ', '.join(names) or 'Waiting for a listener…')
@@ -867,7 +877,7 @@ class Panel(Adw.ApplicationWindow):
             if now-self.session.beat > (7 if self.session.ready else 45):
                 self.notice.set_text('Audio stalled. Check the device and restart.')
                 self.session.stop()
-            elif not self.pending and now-self.last_apps>=2 and (self.rules or self.nav[4].get_active()):
+            elif self.app_query is None and now-self.last_apps>=2 and (self.rules or self.nav[4].get_active()):
                 self.last_apps = now
                 self.check_apps()
         if not self.subscription and now>=self.retry:

@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 from array import array
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 from pathlib import Path
 
 DATA = Path(os.getenv('XDG_DATA_HOME') or Path.home()/'.local/share')/'pipedown'
@@ -115,6 +115,20 @@ def remove_source(module, fifo):
         time.sleep(.05)
 
 
+def request_stop(child):
+    """Interrupt blocking reads and writes without waiting on the GTK thread."""
+    if child.poll() is not None:
+        return
+    child.terminate()
+
+    def escalate():
+        if child.poll() is None:
+            child.kill()
+    timer = threading.Timer(1.5, escalate)
+    timer.daemon = True
+    timer.start()
+
+
 def terminate(child):
     if child.poll() is None:
         child.terminate()
@@ -124,8 +138,10 @@ def terminate(child):
             child.kill()
             child.wait()
     for stream in (child.stdin, child.stdout):
-        if stream:
-            stream.close()
+        if stream and not stream.closed:
+            # A buffered stdin may flush after the reader has already exited.
+            with suppress(BrokenPipeError):
+                stream.close()
 
 
 def exact(pipe, count):
@@ -280,10 +296,10 @@ class Session(threading.Thread):
         return child
 
     def stop(self):
-        self.halt.set()
-        for child in self.children:
-            if child.poll() is None:
-                child.terminate()
+        if not self.halt.is_set():
+            self.halt.set()
+            for child in self.children:
+                request_stop(child)
 
     def run(self):
         error = ''

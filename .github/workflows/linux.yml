@@ -19,6 +19,7 @@ jobs:
           bash linux/package.sh
           sudo apt-get install -y ./linux/pipedown-linux-amd64.deb
           timeout 30 dbus-run-session -- xvfb-run -a bash linux/tests/startup.sh
+          STUDIO_CI=1 timeout 90 dbus-run-session -- xvfb-run -a /usr/bin/python3 linux/tests/session_gui.py
       - uses: actions/upload-artifact@v4
         with:
           name: Studio-interface
@@ -52,7 +53,18 @@ jobs:
       - uses: actions/checkout@v5
       - run: |
           sudo apt-get update
-          sudo apt-get install -y libpipewire-0.3-dev pipewire-pulse wireplumber pulseaudio-utils libspeexdsp1 dbus-x11
+          sudo apt-get install -y libpipewire-0.3-dev gir1.2-adw-1 python3-gi-cairo xvfb pipewire-pulse wireplumber pulseaudio-utils libspeexdsp1 dbus-x11
           bash linux/build-native.sh
           export XDG_RUNTIME_DIR=$(mktemp -d)
-          timeout 70 dbus-run-session -- bash linux/tests/pipewire.sh
+          timeout 140 dbus-run-session -- bash linux/tests/pipewire.sh
+  ubuntu-2604:
+    needs: ai
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: PipeDown-Ubuntu-amd64
+          path: package
+      - run: |
+          docker run --rm -v "$PWD:/work:ro" ubuntu:26.04 bash /work/linux/tests/ubuntu.sh

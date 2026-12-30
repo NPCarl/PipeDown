@@ -135,10 +135,10 @@ class Audition(threading.Thread):
         return p
 
     def stop(self):
-        self.halt.set()
-        for p in self.children:
-            if p.poll() is None:
-                p.terminate()
+        if not self.halt.is_set():
+            self.halt.set()
+            for p in self.children:
+                audio.request_stop(p)
 
     def capture(self, seconds):
         if self.source not in audio.inputs():
@@ -167,7 +167,7 @@ class Audition(threading.Thread):
                 value = render(self.sample,self.ai,self.config,self.launch,self.halt)
             else:
                 p = self.launch(['pacat','--raw','--rate=48000','--channels=1',
-                                 '--format=s16le','--latency-msec=50'],stdin=sp.PIPE)
+                                 '--format=s16le','--latency-msec=50'],stdin=sp.PIPE,bufsize=0)
                 original,filtered = self.sample
                 total = max(len(original),len(filtered))
                 # Keep a single playback stream open and change tracks at 10 ms boundaries.
@@ -183,10 +183,19 @@ class Audition(threading.Thread):
                 self.notify('playhead',1.)
                 if p.returncode:
                     raise ValueError('Playback failed. Check your output device.')
+        except BrokenPipeError:
+            error = 'Audio worker disconnected. Check your sound device and retry.'
         except Exception as exc:
             error = str(exc) or 'Test interrupted'
         finally:
-            for child in self.children:
-                audio.terminate(child)
-            self.notify('finish',self.action,value if not self.halt.is_set() else None,
-                        'Canceled' if self.halt.is_set() else error)
+            # Finish exactly once, including when cleanup of one child fails.
+            try:
+                for child in self.children:
+                    try:
+                        audio.terminate(child)
+                    except Exception as exc:
+                        error = error or f'Audio cleanup failed: {exc}'
+            finally:
+                if self.halt.is_set():
+                    error = 'Canceled'
+                self.notify('finish', self.action, None if error else value, error)
