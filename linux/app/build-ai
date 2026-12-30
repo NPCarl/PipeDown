@@ -1,0 +1,71 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+if (( EUID == 0 )); then echo 'Run pipedown-build-ai as your desktop user.' >&2; exit 1; fi
+[[ $(uname -m) == x86_64 ]] || { echo 'AI build requires x86-64'; exit 1; }
+for tool in git cargo dotnet autoreconf libtoolize make wget gcc; do
+    command -v "$tool" >/dev/null || { echo "Missing $tool. See README.md for build packages."; exit 1; }
+done
+dotnet --list-sdks | grep -q '^10\.' || { echo '.NET SDK 10 required'; exit 1; }
+src=$(dirname "$(readlink -f "$0")")
+base=${XDG_DATA_HOME:-"$HOME/.local/share"}/pipedown
+cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/pipedown
+mkdir -p "$base" "$cache"
+exec 9>"$cache/build.lock"
+flock -n 9 || { echo 'Build already running'; exit 1; }
+work=$(mktemp -d "$base/build.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+export DOTNET_CLI_TELEMETRY_OPTOUT=1
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
+export CARGO_TARGET_DIR="$cache/target"
+export CARGO_PROFILE_RELEASE_LTO=false
+out="$work/engine"
+checkout() {
+    local dir="$cache/$1-$3"
+    if [[ ! -d "$dir/.git" ]]; then git init -q "$dir"; fi
+    if ! git -C "$dir" cat-file -e "$3^{commit}" 2>/dev/null; then
+        git -C "$dir" fetch --depth=1 "https://github.com/$2.git" "$3"
+    fi
+    mkdir "$work/$1"
+    git -C "$dir" archive "$3" | tar -x -C "$work/$1"
+}
+echo '[1/5] Publishing PipeDown DSP and ONNX Runtime'
+dsp="$src/Dsp"
+[[ -d "$dsp" ]] || dsp="$src/../../Dsp"
+cp -r "$dsp" "$src/Program.cs" "$src/Engine.csproj" "$work"
+cd "$work"
+dotnet publish Engine.csproj -c Release -r linux-x64 --self-contained -o "$out"
+echo '[2/5] Loading models from the pinned PipeDown commit'
+checkout pd houseofbugs/PipeDown fae138d53c9da38fa0b0f68c078eaed3caa3bce0
+mkdir -p "$out/Models"
+for model in chunk_int8.onnx enroll.onnx wespeaker_campp.onnx DeepFilterNet3_onnx.tar.gz; do
+    test "$(stat -c%s "pd/Models/$model")" -gt 10000 || { echo "Invalid model: $model"; exit 1; }
+    cp "pd/Models/$model" "$out/Models/"
+done
+echo '[3/5] Building RNNoise v0.2'
+checkout rn xiph/rnnoise 904a876dce1f9ab8860c0a5000ed151f9f6eef58
+(
+    cd rn
+    bash autogen.sh
+    ./configure --disable-static
+    make -j"$CARGO_BUILD_JOBS"
+    cp -L .libs/librnnoise.so "$out/"
+)
+echo '[4/5] Building DeepFilterNet v0.5.6 (initial compilation can take several minutes)'
+checkout df Rikorose/DeepFilterNet 978576aa8400552a4ce9730838c635aa30db5e61
+(
+    cd df
+    sed -i '/^\[lib\]$/a crate-type = ["rlib", "cdylib"]' libDF/Cargo.toml
+    # The upstream lock predates the Rust 1.80 time inference fix.
+    cargo update -p time@0.3.28 --precise 0.3.36
+    cargo build --locked --release -p deep_filter --lib --no-default-features --features capi
+    cp "$CARGO_TARGET_DIR/release/libdf.so" "$out/"
+)
+echo '[5/5] Checking native libraries, models and DSP'
+"$out/Engine" --check
+/usr/bin/python3 "$src/check-worker.py" "$out/Engine" "$work/test-profile.json"
+dest="$base/engine-${work##*.}"
+mv "$out" "$dest"
+ln -s "$dest" "$work/ai"
+mv -Tf "$work/ai" "$base/ai"
+echo 'AI engine installed. Reopen PipeDown and select AI · PipeDown.'

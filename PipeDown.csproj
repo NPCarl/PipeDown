@@ -25,6 +25,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="linux/**/*.cs" />
     <Compile Remove="Installer\**" />
     <Compile Remove="dist\**" />
     <EmbeddedResource Remove="Installer\**" />

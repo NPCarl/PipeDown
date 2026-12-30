@@ -1,0 +1,246 @@
+"""Linux transport and two explicitly selected processing engines."""
+import ctypes as ct
+import fcntl
+import json
+import math
+import os
+import queue
+import struct
+import subprocess as sp
+import tempfile
+import threading
+import time
+from array import array
+from contextlib import contextmanager, ExitStack
+from pathlib import Path
+
+DATA = Path(os.getenv('XDG_DATA_HOME') or Path.home()/'.local/share')/'pipedown'
+ENGINE = DATA/'ai/Engine'
+PROFILE = DATA/'profiles.json'
+SOURCE = 'pipedown_mic'
+DEFAULT = dict(UniversalVoiceMode=True, ActivePreset=1, TonePreset=0, MicType=2,
+               KeyboardClickShaver=True, WhisperBoostEnabled=False, ClutchScreamTamer=True,
+               BlockedVoiceEnabled=True, OutputGainDb=1.5, TargetVoiceSensitivity=.32,
+               BlockedVoiceThreshold=.36, EqWarmthDb=0., EqBodyMudDb=0., EqClarityDb=0.,
+               EqAirDb=0., EqDeEsserAmount=.45, EcoIdleGpuSleep=True)
+
+
+def pulse(*args):
+    result = sp.run(['pactl', *args], capture_output=True, text=True, timeout=4)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or 'Audio server unavailable')
+    return result.stdout.strip()
+
+
+def inputs():
+    rows = json.loads(pulse('-f', 'json', 'list', 'sources'))
+    return {r['name']: r.get('description') or r['name'] for r in rows
+            if r['name'] != SOURCE and not r['name'].endswith('.monitor')
+            and r.get('monitor_of_sink') in (None, 'n/a', 4294967295, '4294967295')}
+
+
+@contextmanager
+def virtual():
+    runtime = os.environ['XDG_RUNTIME_DIR']
+    if any(r['name'] == SOURCE for r in json.loads(pulse('-f', 'json', 'list', 'sources'))):
+        raise RuntimeError('PipeDown microphone already exists. Close other instances or see recovery in README.')
+    with tempfile.TemporaryDirectory(prefix='pipedown-', dir=runtime) as folder:
+        fifo = folder + '/voice'
+        module = pulse('load-module', 'module-pipe-source', 'source_name='+SOURCE,
+                       'source_properties=device.description=PipeDown_Microphone',
+                       'file='+fifo, 'format=s16le', 'rate=48000', 'channels=1',
+                       'channel_map=mono')
+        try:
+            deadline = time.monotonic()+4
+            while True:
+                try:
+                    fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise RuntimeError('Audio server did not open the microphone FIFO')
+                    time.sleep(.04)
+            try:
+                # Bound queued sound when an application pauses consumption.
+                try:
+                    fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, 4096)
+                except OSError:
+                    pass
+                # A suspended source can keep old speech queued indefinitely.
+                # Drain the stale backlog on overflow before sending current sound.
+                drain = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                try:
+                    yield fd, drain
+                finally:
+                    os.close(drain)
+            finally:
+                os.close(fd)
+        finally:
+            modules = json.loads(pulse('-f', 'json', 'list', 'modules'))
+            if any(str(m['index']) == module and m['name'] == 'module-pipe-source'
+                   and fifo in str(m.get('argument')) for m in modules):
+                pulse('unload-module', module)
+
+
+def terminate(child):
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=1)
+        except sp.TimeoutExpired:
+            child.kill()
+            child.wait()
+    for stream in (child.stdin, child.stdout):
+        if stream:
+            stream.close()
+
+
+def exact(pipe, count):
+    data = pipe.read(count)
+    if len(data) != count:
+        raise RuntimeError('Audio stream ended unexpectedly. Check the device and engine.')
+    return data
+
+
+class Neural:
+    size = 1024
+
+    def __init__(self, launch):
+        self.proc = launch([str(ENGINE), str(PROFILE)], stdin=sp.PIPE, stdout=sp.PIPE)
+        self.info = self.receive()
+        self.last = None
+
+    def receive(self):
+        n, = struct.unpack('<I', exact(self.proc.stdout, 4))
+        if not 0 < n < 65536:
+            raise RuntimeError('Invalid AI worker response')
+        return json.loads(exact(self.proc.stdout, n))
+
+    def process(self, block, config, action):
+        payload = b''
+        if self.last != config or action:
+            payload = json.dumps(dict(Config=config, Action=action)).encode()
+            self.last = config.copy()
+        self.proc.stdin.write(struct.pack('<I', len(payload))+payload+block)
+        self.proc.stdin.flush()
+        self.info = self.receive()
+        return exact(self.proc.stdout, self.size)
+
+    def close(self):
+        pass  # Session owns the subprocess.
+
+
+class Light:
+    """SpeexDSP frames at 48 kHz followed by a soft expander and peak limiter."""
+    size = 960
+
+    def __init__(self):
+        self.info = dict(state='SpeexDSP', blocked=0, target=False, progress=0, message='')
+        self.lib = lib = ct.CDLL('libspeexdsp.so.1')
+        lib.speex_preprocess_state_init.restype = ct.c_void_p
+        self.ptr = ct.c_void_p(lib.speex_preprocess_state_init(480, 48000))
+        if not self.ptr:
+            raise MemoryError('Cannot initialize SpeexDSP')
+        self.gain = 0.
+        self.preset = None
+
+    def process(self, block, config, action):
+        if action or not config['UniversalVoiceMode']:
+            raise ValueError('Voice profiles require the AI engine')
+        preset = config['ActivePreset']
+        if self.preset != preset:
+            attenuation = ct.c_int((-36, -24, -12)[preset])
+            if self.lib.speex_preprocess_ctl(self.ptr, 18, ct.byref(attenuation)):
+                raise RuntimeError('SpeexDSP rejected noise suppression')
+            self.preset = preset
+        buf = (ct.c_short*480).from_buffer_copy(block)
+        self.lib.speex_preprocess_run(self.ptr, buf)
+        rms = math.sqrt(sum(x*x for x in buf)/480)
+        target = min(1., (rms/(230, 125, 55)[preset])**2)
+        target *= 10**(config['OutputGainDb']/20)
+        delta = (target-self.gain)*(.65 if target > self.gain else .045)/480
+        for i, x in enumerate(buf):
+            self.gain += delta
+            buf[i] = int(31000*math.tanh(x*self.gain/31000))
+        return bytes(buf)
+
+    def close(self):
+        self.lib.speex_preprocess_state_destroy(self.ptr)
+
+
+def level(block):
+    return max(-72., 20*math.log10(max(1, max(map(abs, array('h', block))))/32768))
+
+
+class Session(threading.Thread):
+    def __init__(self, source, ai, config, muted, send):
+        super().__init__(daemon=True)
+        self.source, self.ai, self.config, self.send = source, ai, config, send
+        self.muted = muted
+        self.actions = queue.SimpleQueue()
+        self.halt = threading.Event()
+        self.children = []
+        self.beat = time.monotonic()
+        self.ready = False
+        self.last_scan = 0.
+
+    def launch(self, args, **kwargs):
+        child = sp.Popen(args, **kwargs)
+        self.children.append(child)
+        if self.halt.is_set():
+            child.terminate()
+            raise InterruptedError
+        return child
+
+    def stop(self):
+        self.halt.set()
+        for child in self.children:
+            if child.poll() is None:
+                child.terminate()
+
+    def run(self):
+        error = ''
+        try:
+            with ExitStack() as stack:
+                stack.callback(lambda: [terminate(p) for p in reversed(self.children)])
+                engine = Neural(self.launch) if self.ai else Light()
+                stack.callback(engine.close)
+                if not self.config['UniversalVoiceMode'] and not engine.info['target']:
+                    raise RuntimeError('Select Any Voice and enroll your voice first.')
+                if self.source not in inputs():
+                    raise RuntimeError('Selected microphone is disconnected')
+                fd, drain = stack.enter_context(virtual())
+                mic = self.launch(['parec', '--raw', '--device='+self.source, '--rate=48000',
+                                   '--format=s16le', '--channels=1', '--latency-msec=24',
+                                   '--process-time-msec=10', '--client-name=PipeDown',
+                                   '--property=node.dont-reconnect=true'], stdout=sp.PIPE)
+                self.ready = True
+                self.beat = last = time.monotonic()
+                drops = 0
+                while not self.halt.is_set():
+                    block = exact(mic.stdout, engine.size)
+                    try:
+                        action = self.actions.get_nowait()
+                    except queue.Empty:
+                        action = ''
+                    out = engine.process(block, self.config, action)
+                    if self.muted:
+                        out = bytes(len(out))
+                    try:
+                        os.write(fd, out)
+                    except BlockingIOError:
+                        try:
+                            skipped = os.read(drain, 65536)
+                            drops += len(skipped)//len(out)
+                            os.write(fd, out)
+                        except BlockingIOError:
+                            drops += 1
+                    self.beat = time.monotonic()
+                    if self.beat-last >= .08 or engine.info['message']:
+                        self.send('meter', level(block), level(out), engine.info, drops)
+                        last = self.beat
+        except Exception as exc:
+            if not self.halt.is_set():
+                error = str(exc)
+        finally:
+            self.send('done', error)

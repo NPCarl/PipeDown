@@ -1,0 +1,29 @@
+name: Linux preview
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libspeexdsp1 gir1.2-gtk-3.0 python3-gi pulseaudio-utils pulseaudio xvfb dbus-x11
+          /usr/bin/python3 -m unittest discover -s linux/tests -v
+          dbus-run-session -- xvfb-run -a /usr/bin/python3 linux/tests/gui.py
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          pulseaudio --start --exit-idle-time=-1
+          timeout 35 /usr/bin/python3 linux/tests/live.py
+          bash linux/package.sh
+  ai:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake libtool wget
+          bash linux/app/build-ai

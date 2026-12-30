@@ -1,3 +1,5 @@
+> **Linux preview** · [Installation, features and test status](linux/README.md) for Ubuntu x86-64 with PipeWire or PulseAudio.
+
 <div align="center">
   <img src="Assets/readme_hero.svg" width="920" alt="PipeDown v1.3.0 — 48 kHz AI Voice Filter & Room-Voice Blocker" />
 
