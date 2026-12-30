@@ -1,26 +1,21 @@
-# PipeDown Studio · Linux preview 0.3
+# PipeDown Studio · Linux preview 0.3.2
 
 GTK 4 and Libadwaita desktop client for [PipeDown](https://github.com/houseofbugs/PipeDown).
 Unofficial Linux port of Timothy Hoogland’s MIT-licensed DSP. Target: Ubuntu x86-64.
-The Ubuntu 24.04 workflow tests virtual devices. Physical microphones, room acoustics
-and desktop policies vary.
+The [release tests](https://github.com/NPCarl/PipeDown/actions/runs/52723429141) use virtual devices on Ubuntu 24.04 and 26.04.
 
 ## Install the full build
 
-1. Open [Linux builds](https://github.com/NPCarl/PipeDown/actions/workflows/linux.yml?query=branch%3Alinux-port) and select a successful Studio build on linux-port.
-2. Sign into GitHub and download **PipeDown-Ubuntu-amd64** from Artifacts.
-3. Extract the ZIP and run these commands in that directory.
+**[Download PipeDown Studio 0.3.2 for Ubuntu x86-64](https://github.com/NPCarl/PipeDown/releases/download/linux-v0.3.2/PipeDown-Studio-0.3.2-amd64.deb)** · [SHA256SUMS](https://github.com/NPCarl/PipeDown/releases/download/linux-v0.3.2/SHA256SUMS) · [Release notes](https://github.com/NPCarl/PipeDown/releases/tag/linux-v0.3.2)
+
+Quit any running copy of PipeDown. Save the Debian package and checksum file in the same folder, then open a terminal there.
 
 ```bash
-sha256sum -c SHA256SUMS
-sudo apt install ./pipedown-linux-amd64.deb
+sha256sum -c SHA256SUMS && sudo apt install ./PipeDown-Studio-0.3.2-amd64.deb
 pipedown
 ```
 
-The package includes the self-contained CPU engine and models. Close older PipeDown
-windows before upgrading. The bundled engine takes precedence over an older per-user
-build. The package is unsigned. Its checksum checks download integrity only.
-Artifacts expire. Source builds remain available below.
+The unsigned package includes the AI models and CPU runtime. The checksum verifies download integrity. The bundled engine takes precedence over an older per-user build.
 
 ## First run
 
