@@ -38,7 +38,7 @@ def pulse(*args):
 def inputs():
     rows = json.loads(pulse('-f', 'json', 'list', 'sources'))
     return {r['name']: r.get('description') or r['name'] for r in rows
-            if r['name'] != SOURCE and not r['name'].endswith('.monitor')
+            if not r['name'].startswith('pipedown_echo_') and r['name'] != SOURCE and not r['name'].endswith('.monitor')
             and r.get('monitor_of_sink') in (None, 'n/a', 4294967295, '4294967295')}
 
 
@@ -205,6 +205,60 @@ def level(block):
     return max(-72., 20*math.log10(max(1, max(map(abs, array('h', block))))/32768))
 
 
+BRIDGE = Path(__file__).resolve().with_name('pipedown-pw')
+
+
+@contextmanager
+def echo_source(source):
+    import secrets
+    key = secrets.token_hex(6)
+    name = 'pipedown_echo_'+key
+    sink = 'pipedown_speakers_'+key
+    master = pulse('get-default-sink')
+    if master.startswith('pipedown_speakers_'):
+        raise RuntimeError('Select your physical speakers as the default output first.')
+    module = pulse('load-module','module-echo-cancel','aec_method=webrtc',
+                   'source_master='+source,'sink_master='+master,'rate=48000',
+                   'source_name='+name,'sink_name='+sink,
+                   'sink_properties=device.description=PipeDown_Speakers')
+    try:
+        for _ in range(40):
+            if name in pulse('list','short','sources'):
+                break
+            time.sleep(.05)
+        else:
+            raise RuntimeError('Echo cancellation source did not appear.')
+        yield name
+    finally:
+        for row in pulse('list','short','modules').splitlines():
+            if row.split()[:2] == [module,'module-echo-cancel'] and key in row:
+                pulse('unload-module',module)
+                break
+
+
+def audio_stream(stack, session, source):
+    cfg = session.config
+    if cfg.get('Echo'):
+        source = stack.enter_context(echo_source(source))
+    if cfg.get('Native'):
+        if not BRIDGE.is_file():
+            raise RuntimeError('Missing PipeWire helper. Reinstall the Studio package.')
+        if any(s['name']==SOURCE for s in json.loads(pulse('-f','json','list','sources'))):
+            raise RuntimeError('PipeDown microphone already exists')
+        mic = session.launch([str(BRIDGE),source,'safe' if cfg.get('SafeBuffer') else 'fast'],
+                             stdin=sp.PIPE,stdout=sp.PIPE)
+        stack.callback(terminate,mic)
+        os.set_blocking(mic.stdin.fileno(),False)
+        return mic,mic.stdin.fileno(),None
+    fd, drain = stack.enter_context(virtual())
+    mic = session.launch(['parec', '--raw', '--device='+source, '--rate=48000',
+                          '--format=s16le', '--channels=1',
+                          '--latency-msec='+('50' if cfg.get('SafeBuffer') else '24'),
+                          '--process-time-msec=10', '--client-name=PipeDown',
+                          '--property=node.dont-reconnect=true'], stdout=sp.PIPE)
+    return mic,fd,drain
+
+
 class Session(threading.Thread):
     def __init__(self, source, ai, config, muted, send):
         super().__init__(daemon=True)
@@ -242,11 +296,9 @@ class Session(threading.Thread):
                     raise RuntimeError('Select Any Voice and enroll your voice first.')
                 if self.source not in inputs():
                     raise RuntimeError('Selected microphone is disconnected')
-                fd, drain = stack.enter_context(virtual())
-                mic = self.launch(['parec', '--raw', '--device='+self.source, '--rate=48000',
-                                   '--format=s16le', '--channels=1', '--latency-msec=24',
-                                   '--process-time-msec=10', '--client-name=PipeDown',
-                                   '--property=node.dont-reconnect=true'], stdout=sp.PIPE)
+                from studio import Adaptive
+                adaptive = Adaptive()
+                mic, fd, drain = audio_stream(stack,self,self.source)
                 self.ready = True
                 self.beat = last = time.monotonic()
                 drops = 0
@@ -256,13 +308,18 @@ class Session(threading.Thread):
                         action = self.actions.get_nowait()
                     except queue.Empty:
                         action = ''
-                    out = engine.process(block, self.config, action)
+                    start = time.monotonic()
+                    config = adaptive.apply(block, self.config)
+                    out = engine.process(block, config, action)
+                    duration = (time.monotonic()-start)*1000
                     if self.muted:
                         out = bytes(len(out))
                     try:
                         os.write(fd, out)
                     except BlockingIOError:
                         try:
+                            if drain is None:
+                                raise BlockingIOError
                             skipped = os.read(drain, 65536)
                             drops += len(skipped)//len(out)
                             os.write(fd, out)
@@ -270,7 +327,7 @@ class Session(threading.Thread):
                             drops += 1
                     self.beat = time.monotonic()
                     if self.beat-last >= .08 or engine.info['message']:
-                        self.send('meter', level(block), level(out), engine.info, drops)
+                        self.send('meter', level(block), level(out), dict(engine.info, ms=duration, preset=config['ActivePreset']), drops)
                         last = self.beat
         except Exception as exc:
             if not self.halt.is_set() or isinstance(exc, CleanupError):

@@ -39,3 +39,13 @@ jobs:
           path: |
             linux/*.deb
             linux/SHA256SUMS
+  pipewire:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev pipewire-pulse wireplumber pulseaudio-utils libspeexdsp1 dbus-x11
+          bash linux/build-native.sh
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          timeout 70 dbus-run-session -- bash linux/tests/pipewire.sh

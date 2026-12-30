@@ -19,9 +19,16 @@ def run():
         sid = audio.pulse('load-module', 'module-null-sink', 'sink_name='+key, 'rate=48000', 'channels=1')
         stack.callback(audio.pulse, 'unload-module', sid)
         mic = key+'.monitor'
+        native = bool(os.getenv('PIPEDOWN_TEST_NATIVE'))
+        if native:
+            remap = audio.pulse('load-module','module-remap-source','master='+mic,
+                                'source_name='+key+'_input')
+            stack.callback(audio.pulse,'unload-module',remap)
+            mic = key+'_input'
+            time.sleep(.5)
         # Only the synthetic monitor can be used for this test.
         stack.enter_context(patch.object(audio,'inputs',return_value={mic:'Fixture'}))
-        s = audio.Session(mic, False, audio.DEFAULT.copy(), False, lambda *event: events.append(event))
+        s = audio.Session(mic, False, dict(audio.DEFAULT,Native=native), False, lambda *event: events.append(event))
         s.start()
         stack.callback(s.join, 10)
         stack.callback(s.stop)
@@ -29,6 +36,12 @@ def run():
         while not s.ready and s.is_alive() and time.monotonic()<end:
             time.sleep(.05)
         assert s.ready, events
+        for _ in range(80):
+            if audio.SOURCE in audio.pulse('list','short','sources'):
+                break
+            time.sleep(.05)
+        else:
+            raise RuntimeError(str(events[-1:]))
         recorder = sp.Popen(['parec','--device='+audio.SOURCE,'--raw','--format=s16le',
                              '--rate=48000','--channels=1','--latency-msec=25'],stdout=sp.PIPE)
         stack.callback(audio.terminate,recorder)
@@ -47,6 +60,10 @@ def run():
         assert not any(audio.exact(recorder.stdout,9600)), 'Mute failed'
         writer.join(4)
     assert events[-1]==('done',''), events[-1]
+    for _ in range(30):
+        if audio.SOURCE not in audio.pulse('list','short','sources'):
+            break
+        time.sleep(.05)
     assert audio.SOURCE not in audio.pulse('list','short','sources'), 'Virtual mic was not removed'
     print('PASS: synthetic audio, virtual source, mute, teardown. Peak dBFS:', peak)
 

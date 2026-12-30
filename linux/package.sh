@@ -5,6 +5,8 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir"/{DEBIAN,usr/bin,usr/lib/pipedown,usr/share/{applications,doc/pipedown}}
 cp -r ../Dsp app/{*.cs,*.csproj,*.py,build-ai} "$dir/usr/lib/pipedown/"
+bash build-native.sh
+install -m755 app/pipedown-pw "$dir/usr/lib/pipedown/"
 if [[ -n ${PIPEDOWN_AI:-} ]]; then
     "$PIPEDOWN_AI/Engine" --check
     cp -rL "$PIPEDOWN_AI" "$dir/usr/lib/pipedown/ai"
@@ -24,7 +26,7 @@ Section: sound
 Priority: optional
 Architecture: amd64
 Maintainer: PipeDown Linux community port <pipedown@localhost.invalid>
-Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, pulseaudio-utils (>= 15), libspeexdsp1
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, pulseaudio-utils (>= 15), libspeexdsp1, libpipewire-0.3-0
 Recommends: pipewire-pulse | pulseaudio
 Description: Local microphone filtering for PipeWire and PulseAudio
  GTK front end with a SpeexDSP processor and optional locally built
