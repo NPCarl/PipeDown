@@ -152,7 +152,7 @@ class Neural:
     def process(self, block, config, action):
         payload = b''
         if self.last != config or action:
-            payload = json.dumps(dict(Config=config, Action=action)).encode()
+            payload = json.dumps(dict(Config=config, Action=action, ManualDynamics=config.get('ManualDynamics', False))).encode()
             self.last = config.copy()
         self.proc.stdin.write(struct.pack('<I', len(payload))+payload+block)
         self.proc.stdin.flush()

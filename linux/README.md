@@ -1,154 +1,128 @@
-# PipeDown for Linux · 1.3.0 Linux preview 0.2
+# PipeDown Studio · Linux preview 0.3
 
-Unofficial port for Ubuntu 26.04 x86-64. Based on Timothy Hoogland's
-[PipeDown](https://github.com/houseofbugs/PipeDown/tree/fae138d53c9da38fa0b0f68c078eaed3caa3bce0)
-under MIT. This distribution has no upstream endorsement.
+GTK 4 and Libadwaita desktop client for [PipeDown](https://github.com/houseofbugs/PipeDown).
+Unofficial Linux port of Timothy Hoogland’s MIT-licensed DSP. Target: Ubuntu x86-64.
+The Ubuntu 24.04 workflow tests virtual devices. Physical microphones, room acoustics
+and desktop policies vary.
 
-## Install
+## Install the full build
 
-Clone the Linux branch and run the installer from your desktop session.
+1. Open [Linux builds](https://github.com/NPCarl/PipeDown/actions/workflows/linux.yml?query=branch%3Alinux-port) and select a successful Studio build on linux-port.
+2. Sign into GitHub and download **PipeDown-Ubuntu-amd64** from Artifacts.
+3. Extract the ZIP and run these commands in that directory.
 
-```sh
-git clone --depth 1 --branch linux-port https://github.com/NPCarl/PipeDown.git
+```bash
+sha256sum -c SHA256SUMS
+sudo apt install ./pipedown-linux-amd64.deb
+pipedown
+```
+
+The package includes the self-contained CPU engine and models. Close older PipeDown
+windows before upgrading. The bundled engine takes precedence over an older per-user
+build. The package is unsigned. Its checksum checks download integrity only.
+Artifacts expire. Source builds remain available below.
+
+## First run
+
+Choose the physical input under Dashboard. In **Settings** choose the native PipeWire
+path on a PipeWire system or PulseAudio compatibility on either server. Both require
+pactl and its PulseAudio server or PipeWire-Pulse for discovery, playback tests and rules.
+Native audio uses a C bridge with PipeWire stream callbacks and a bounded PCM buffer.
+The compatibility path uses parec and module-pipe-source. Device loss stops the
+session. Check the selected device and press Start again when it returns.
+
+Choose AI or Lightweight, then press **Start**. Select **PipeDown_Microphone** in
+the calling app. Mute silences only that virtual output. Other apps can open the
+physical microphone and might switch inputs after a device change. Use hardware
+mute for privacy. The processing time shown is per block, excluding device latency.
+
+## Test Lab
+
+Stop live processing first. This test opens your selected physical mic independently
+of virtual mute. Use headphones. Test audio stays in process memory. The app does
+not save takes to disk.
+
+- **Record 10 seconds**. Speak, pause and type. The test renders a second track
+  using your current engine and manual settings. Select A or B during playback to
+  switch tracks. The processed track includes DSP delay and a short tail.
+- Change the profile or EQ, return to Test Lab, and choose **Reprocess take**.
+  Discard clears the take. Starting live audio also clears it. App rules, the live
+  transport and speaker echo cancellation are excluded from offline comparison.
+- **Calibrate** steps through six five-second prompts for room noise, typing,
+  clicks, speech, quiet speech and louder speech. Review the suggested reduction,
+  click control and output gain before applying. Click filtering requires AI.
+  Calibration disables adaptive mode so you can hear the chosen settings.
+
+## Studio and isolation
+
+Lightweight uses SpeexDSP suppression, an expander and a limiter. Tone controls,
+manual dynamics, click suppression, shout protection, whispers, and speaker
+profiles require AI. Choose Custom tone for four fixed EQ bands and the de-esser.
+Manual dynamics override preset leveling, silence cleanup and isolation strength.
+Adaptive mode estimates low-level noise every two seconds and adjusts intensity.
+
+For My Voice, start AI in Any Voice mode, open Isolation, and enroll for ten
+seconds off-call. Output is silenced during training and briefly afterward.
+Only enroll other speakers with consent. Up to four blocked voices are supported.
+Filtering can miss words or other speakers. Profiles are unencrypted local
+embeddings. To delete them, stop processing and use Clear profiles.
+
+Experimental echo cancellation needs module-echo-cancel with WebRTC support.
+Set physical speakers as the default and enable the option before Start. Select
+**PipeDown_Speakers** as playback in the calling app. Only audio routed there
+provides the reference. Disable extra call-app processing when comparing results.
+If your audio server rejects the module, turn the option off or use headphones.
+
+## Desktop
+
+Ctrl+Enter starts and stops, Ctrl+M toggles mute, Ctrl+K toggles compact view and
+Ctrl+Q quits. To bind global desktop shortcuts use `pipedown --toggle-mute`,
+`pipedown --stop` or `pipedown --quit`. Settings offers optional login launch and
+background operation. Login opens the app without starting the mic. With background
+operation enabled, closing a live window keeps the process running. Reopen it from
+Applications. The background process exits when explicitly quit.
+
+Applications lists reported recording clients of the virtual microphone.
+Create a rule using the exact listed process name. The first match wins for
+all listeners. Native-only clients may be invisible to PulseAudio, and browser
+tabs can share a process. Rules do not start a mic or change unrelated streams.
+
+## Build and test
+
+```bash
+git clone --branch linux-port --depth 1 https://github.com/NPCarl/PipeDown.git
 cd PipeDown/linux
 bash install.sh --ai
 ```
 
-This builds the deb from source, installs the desktop app and build dependencies
-through apt, then builds the original AI pipeline as your ordinary user.
-Allow several GB of free storage and internet access for GitHub, Xiph, NuGet,
-and Cargo. Do not run the script with sudo. It requests sudo only for apt.
-No Windows audio driver, GPU runtime or system-wide Python packages from pip
-are necessary. The package is unsigned.
+Omit --ai for the lightweight build. Run as a normal user. The installer requests
+sudo for apt. Compilation requires several GB and access to GitHub, Xiph, NuGet
+and Cargo. The optional worker uses .NET 10, ONNX Runtime, RNNoise, DeepFilterNet3,
+VoxLock and WeSpeaker. See [build-ai](app/build-ai) and the upstream
+[notices](../THIRD_PARTY_NOTICES.txt).
 
-For a smaller install, run `bash install.sh` without the AI option.
-This installs only the GTK app and lightweight processor. You can rerun
-`bash install.sh --ai` later. If a build fails, the app remains installed.
-After fixing the reported error, run `pipedown-build-ai` again. It uses a
-local cache and replaces the active engine symlink only after its checks pass.
+Run in an idle session with PipeDown closed. The live test temporarily creates
+a null sink and a virtual source. It uses generated audio.
 
-## First call
-
-1. Open PipeDown from Applications or run `pipedown` in a terminal.
-2. Choose the physical input, such as Logitech C615. Select **AI · PipeDown**
-   after a successful AI install. Start with **Selective Hearing**, **Any Voice**
-   and **Laptop / webcam** for a webcam microphone.
-3. Press **Start**, speak and check the meters. In Discord, OBS, a browser or
-   your recorder select **PipeDown_Microphone** (internal name `pipedown_mic`).
-   Disable additional suppression in that app while comparing sound.
-4. For **My Voice**, go to Voices → Enroll me and read aloud for ten seconds.
-   Then select My Voice. To add a blocked voice, get the speaker's permission
-   and have only that person talk for the entire recording. Up to four profiles
-   can be blocked. Use Stop → Voices → Clear profiles to delete all profiles.
-5. Leave PipeDown open during calls. Compact mode requests always-on-top,
-   which some Wayland compositors ignore. Closing stops processing and removes
-   the virtual microphone. The app never sets a system default device.
-
-Mute affects only the PipeDown output. Other programs can still open the
-physical microphone. Check your call application's selected input after
-stopping, crashing or unplugging a device, as apps may switch to a different
-source. Some sound servers may reroute capture before the disconnect check.
-For privacy use hardware mute. Speaker filtering can miss or suppress words.
-Enroll off-call. Output is silenced during enrollment and for about a second
-afterward. Previously queued audio may still play briefly.
-
-## Desktop controls
-
-The header bar keeps Start and Mute available on every page. The meters
-show peak levels and change color near clipping. Hover over the sample
-rate for the skipped-block count. AI-only pages appear when you select
-the AI engine.
-
-| Shortcut while focused | Action |
-| --- | --- |
-| Ctrl+Enter | Start or stop processing |
-| Ctrl+M | Mute or unmute the virtual microphone |
-| Ctrl+K | Switch between full and compact views |
-
-PipeDown listens for changes to the audio server's device list. When a
-saved microphone is missing, reconnect it or choose a replacement. After
-a disconnect, check the input and press Start again. Devices and settings
-are remembered between launches. Compact mode requests always-on-top
-where supported by the desktop.
-
-## What is included
-
-| Capability | Lightweight | AI |
-| --- | --- | --- |
-| Mono 48 kHz, input selection, meters, mute, compact panel | Yes | Yes |
-| Three intensity presets and gain | SpeexDSP with expander and limiter | Original PipeDown settings |
-| DeepFilterNet3 and optional RNNoise in Full Muzzle | No | Yes |
-| VoxLock INT8, WeSpeaker CAM++, voice lock and blocking | No | Yes |
-| Four tone presets, four custom EQ bands, de-esser, click reduction, whisper and shout controls | No | Yes |
-
-The Windows UI, WASAPI, VB-Cable, registry, startup, updater and global
-keyboard hooks are excluded. No tray, in-game overlay, hold-to-talk, automatic
-device repair or A/B playback UI in this preview. For desktop shortcuts bind
-`pipedown --toggle-mute` or `pipedown --stop` in your keyboard settings.
-These commands address an already running window over the session bus.
-No automatic switching to the lightweight processor if AI startup fails.
-
-## Implementation and storage
-
-The source in ../Dsp is upstream C# from commit
-`fae138d53c9da38fa0b0f68c078eaed3caa3bce0`. Program.cs hosts it on .NET 10
-linux-x64. The AI builder pins PipeDown models, RNNoise v0.2 and DeepFilterNet
-v0.5.6 by Git commit. RNNoise autogen downloads its additional model from
-Xiph. The builder updates the old Rust time dependency to 0.3.36 for compiler
-compatibility. Dependencies and model downloads are external to this archive.
-Review app/build-ai before installation. The AI build is CPU-only.
-Upstream third-party notices cover the Windows project as well. The
-lightweight engine dynamically calls system SpeexDSP (BSD license).
-
-The GTK 3 UI runs separately from a Python audio thread. parec delivers
-48 kHz mono signed little-endian PCM. AI exchanges 512 samples per frame
-with the C# worker via private pipes. Lightweight mode processes 480 samples
-per call. Output goes to a user-private FIFO read by module-pipe-source on
-PipeWire-Pulse or PulseAudio. The writer discards queued samples on overflow
-to bound delay. Skipped blocks can increase when no app listens. Continuous
-increases during recording indicate a routing or performance problem.
-
-Processing is local. Settings and sensitive voice embeddings are in
-`$XDG_DATA_HOME/pipedown` (default `~/.local/share/pipedown`). The optional
-warm-up audio is removed before saving profiles. Embeddings are unencrypted.
-The app sets a private umask. Treat profiles and backups as sensitive.
-Engine versions remain there as engine-* folders. The ai symlink selects
-the current one. Build caches are under `~/.cache/pipedown` or XDG_CACHE_HOME.
-Close the app before rebuilding or removing it. Remove with
-`sudo apt remove pipedown`. Per-user files remain until you delete them.
-
-## Troubleshooting
-
-- Run `pactl info` and `pactl list short sources` in the logged-in desktop
-  session. No connection means the session audio server is unavailable.
-  Confirm PipeWire's PulseAudio compatibility service or PulseAudio is running.
-  A server without module-pipe-source support cannot provide this output.
-- If a crash leaves the virtual mic behind, close PipeDown and inspect
-  `pactl list short modules`. Find the module-pipe-source row containing both
-  source_name=pipedown_mic and the pipedown- FIFO path. Use
-  `pactl unload-module NUMBER` with only that row's numeric ID.
-- Launch from a terminal for native error details. Recheck the AI build with
-  `~/.local/share/pipedown/ai/Engine --check` for the default data path.
-  A blank or clipped signal warrants checking OS input volume and gain first.
-- For a source rebuild run `bash package.sh` and install the resulting deb
-  with apt.
-
-## Verification status
-
-[GitHub Actions on Ubuntu 24.04](https://github.com/NPCarl/PipeDown/actions/runs/52701020891) passed all 10 unit tests, GTK startup and compact mode, the AI build and 400 synthetic audio blocks, PulseAudio routing, mute, source removal, and Debian packaging. These checks use synthetic signals. Testing with physical microphones and PipeWire on Ubuntu 26.04 is still needed.
-
-Run from the linux directory with the application closed:
-
-```sh
+```bash
 /usr/bin/python3 -m unittest discover -s tests -v
 /usr/bin/python3 tests/gui.py
-timeout 35 /usr/bin/python3 tests/live.py
+timeout 40 /usr/bin/python3 tests/live.py
+timeout 20 /usr/bin/python3 tests/audition.py
 ```
 
-The GUI check requires a display. The live test temporarily creates a null
-sink, routes a generated tone from its monitor through the lightweight
-processor, checks mute, then removes its modules. Use an idle test session.
-A forced process kill can prevent cleanup. AI installation runs native model
-initialization, 300 DSP blocks and a separate IPC and enrollment-cancel
-check. Test real speech, overlap, USB disconnect, mute, re-enrollment,
-and long calls before relying on this for daily use.
+For PipeWire, build the helper with `bash build-native.sh` and run
+`PIPEDOWN_TEST_NATIVE=1 timeout 40 /usr/bin/python3 tests/live.py`.
+For the full package, `/usr/lib/pipedown/ai/Engine --check` tests the native models.
+
+## Troubleshooting and removal
+
+Run `pactl info` and `pactl list short sources` from the desktop user session.
+Check hardware gain if the input meter clips. Try extra buffering before restarting
+a session with dropouts. If an abnormal exit leaves a compatibility module, check
+`pactl list short modules`. Unload only the matching PipeDown module by its numeric
+ID using `pactl unload-module ID`.
+
+Disable login launch, quit, then run `sudo apt remove pipedown`. Settings, embeddings
+and source-built engines remain under `~/.local/share/pipedown` and build caches
+under `~/.cache/pipedown`, subject to XDG overrides.

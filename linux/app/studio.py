@@ -29,6 +29,7 @@ def preset(name):
                   WhisperBoostEnabled=whisper, KeyboardClickShaver=click, ClutchScreamTamer=True)
     if tone == 4:
         result.update(EqWarmthDb=2., EqBodyMudDb=-2.5, EqClarityDb=2., EqAirDb=1., EqDeEsserAmount=.6)
+    result['ManualDynamics'] = False
     return result
 
 def clients():
@@ -120,6 +121,7 @@ class Audition(threading.Thread):
     def __init__(self, source, action, ai, config, sample, notify):
         super().__init__(daemon=True)
         self.source, self.action, self.ai, self.config = source, action, ai, config
+        self.side = action
         self.sample, self.notify = sample, notify
         self.halt = threading.Event()
         self.children = []
@@ -166,7 +168,19 @@ class Audition(threading.Thread):
             else:
                 p = self.launch(['pacat','--raw','--rate=48000','--channels=1',
                                  '--format=s16le','--latency-msec=50'],stdin=sp.PIPE)
-                p.communicate(self.sample, timeout=18)
+                original,filtered = self.sample
+                total = max(len(original),len(filtered))
+                # Keep a single playback stream open and change tracks at 10 ms boundaries.
+                for pos in range(0,total,960):
+                    if self.halt.is_set():
+                        raise InterruptedError
+                    track = original if self.side == 'original' else filtered
+                    p.stdin.write(track[pos:pos+960].ljust(960,b'\0'))
+                    if pos % 9600 == 0:
+                        self.notify('playhead',pos/total)
+                p.stdin.close()
+                p.wait(timeout=3)
+                self.notify('playhead',1.)
                 if p.returncode:
                     raise ValueError('Playback failed. Check your output device.')
         except Exception as exc:

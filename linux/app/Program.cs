@@ -74,7 +74,14 @@ while (true)
     {
         var request = JsonSerializer.Deserialize<Request>(reader.ReadBytes(length))!;
         var f = request.Config;
+        var custom = f.Clone();
         f.ApplyPreset(f.ActivePreset);
+        if (request.ManualDynamics)
+        {
+            f.VoiceSmoothingAgc = Math.Clamp(custom.VoiceSmoothingAgc, 0f, 1f);
+            f.SilenceCleanup = Math.Clamp(custom.SilenceCleanup, 0f, 1f);
+            f.NeuralVoiceIsolation = Math.Clamp(custom.NeuralVoiceIsolation, .1f, 1f);
+        }
         f.ApplyTonePreset(f.TonePreset);
         if (!f.UniversalVoiceMode && !processor.TseEngine.IsEnrolled)
             throw new InvalidOperationException("Enroll My Voice first.");
@@ -125,7 +132,7 @@ while (true)
 }
 return 0;
 
-record Request(FilterSettings Config, string Action);
+record Request(FilterSettings Config, string Action, bool ManualDynamics = false);
 sealed class Profiles
 {
     public NeuralVoiceEnrollment Voice { get; set; } = new();

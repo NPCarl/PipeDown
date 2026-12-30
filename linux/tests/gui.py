@@ -1,5 +1,7 @@
 """Test real GTK4 widgets and the test lab without a physical microphone."""
 import json
+from array import array
+import math
 import os
 import subprocess
 import sys
@@ -49,16 +51,26 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(ui.Panel,'scan'), patch.
         b.set_active(True)
         tick(.18)
         assert panel.stack.get_visible_child_name()==str(i)
-    if os.getenv('STUDIO_PREVIEW'):
-        for index in (0,1,2):
-            panel.nav[index].set_active(True)
-            tick(.4)
-            subprocess.run(['import','-window','root','-trim','studio-'+str(index)+'.png'],check=True)
     panel.nav[1].set_active(True)
-    with patch.object(ui.studio.Audition,'capture',return_value=bytes(96000)):
+    fixture = array('h', (int(19000*math.sin(i*.035)*abs(math.sin(i*.000052)**3*math.sin(i*.00018))) for i in range(480000)))
+    with patch.object(ui.studio.Audition,'capture',return_value=fixture.tobytes()):
         panel.test('record')
-        tick(1)
-    assert panel.fx_btn.get_sensitive() and panel.raw_btn.get_sensitive()
+        for _ in range(100):
+            tick(.08)
+            if not panel.job:
+                break
+    assert panel.fx_btn.get_sensitive() and panel.raw_btn.get_sensitive(), panel.lab_text.get_text()
+    if os.getenv('STUDIO_PREVIEW'):
+        panel.toggle_mute()
+        ui.Adw.StyleManager.get_default().set_color_scheme(ui.Adw.ColorScheme.FORCE_DARK)
+        for index in (1,0,2):
+            if index==0:
+                ui.audio.ENGINE.touch()
+                panel.backend.set_selected(1)
+            panel.nav[index].set_active(True)
+            tick(.55)
+            subprocess.run(['import','-window','root','-trim','studio-'+str(index)+'.png'],check=True)
+        panel.toggle_mute()
     panel.clear_take()
     assert not panel.raw
     panel.quit_app()

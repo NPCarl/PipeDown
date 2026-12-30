@@ -15,6 +15,7 @@ jobs:
           export XDG_RUNTIME_DIR=$(mktemp -d)
           pulseaudio --start --exit-idle-time=-1
           timeout 35 /usr/bin/python3 linux/tests/live.py
+          timeout 20 /usr/bin/python3 linux/tests/audition.py
           bash linux/package.sh
       - uses: actions/upload-artifact@v4
         with:

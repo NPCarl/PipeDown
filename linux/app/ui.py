@@ -53,7 +53,7 @@ def margin(w, x):
 
 
 def label(text='', css='', grow=True):
-    return style(Gtk.Label(label=text,xalign=0,wrap=True,wrap_mode=Pango.WrapMode.WORD_CHAR,
+    return style(Gtk.Label(label=text,xalign=0,wrap=grow,wrap_mode=Pango.WrapMode.WORD_CHAR,
                            hexpand=grow,selectable=False),css)
 
 
@@ -151,7 +151,8 @@ class Panel(Adw.ApplicationWindow):
         super().__init__(application=app,title='PipeDown Studio',default_width=988,default_height=790)
         saved = load_settings()
         self.config = audio.DEFAULT.copy()
-        self.config.update(Adaptive=False, Echo=False, Native=False, SafeBuffer=False)
+        self.config.update(Adaptive=False, Echo=False, Native=False, SafeBuffer=False, ManualDynamics=False,
+                           VoiceSmoothingAgc=.58, SilenceCleanup=.38, NeuralVoiceIsolation=.88)
         for k,v in self.config.items():
             x = saved.get(k)
             if type(x) is type(v):
@@ -188,14 +189,15 @@ class Panel(Adw.ApplicationWindow):
         self.header = Adw.HeaderBar()
         self.status = label('Stopped','status',False)
         self.header.pack_start(self.status)
-        self.header.set_title_widget(label('PipeDown Studio','heading',False))
+        self.title_label = label('PipeDown Studio','heading',False)
+        self.header.set_title_widget(self.title_label)
         self.compact = btn('Compact view  ·  Ctrl+K',self.compact_view,'flat','view-restore-symbolic')
         self.mute = btn('Mute',self.toggle_mute,'transport')
         self.start = btn('Start',self.toggle,'suggested-action transport')
         for w in (self.start,self.mute,self.compact):
             self.header.pack_end(w)
         self.rail = column(gap=4,css='rail')
-        brand = box(Gtk.Image.new_from_icon_name('io.github.pipedown.Linux'),
+        brand = box(Gtk.Image.new_from_file(str(STYLE.with_name('io.github.pipedown.Linux.svg'))),
                     column(label('PipeDown','brand'),label('STUDIO','eyebrow dim-label'),gap=1))
         brand.get_first_child().set_pixel_size(38)
         self.rail.append(margin(brand,19))
@@ -220,7 +222,7 @@ class Panel(Adw.ApplicationWindow):
         self.rail.append(filler)
         self.system = hint('Checking audio…')
         self.rail.append(margin(column(self.system,hint('48 kHz  /  Mono  /  CPU'),gap=5),16))
-        self.rail.set_size_request(192,-1)
+        self.rail.set_size_request(200,-1)
         self.scope = Scope()
         self.before = label('INPUT    −∞','in readout')
         self.after = label('OUTPUT    −∞','out readout')
@@ -256,8 +258,13 @@ class Panel(Adw.ApplicationWindow):
         self.heading.set_text(PAGES[index][0])
         self.graph.set_visible(self.small or index in (0,1,2))
         self.scroll.get_vadjustment().set_value(0)
+        self.refresh()
         if index==1 and self.raw:
             self.scope.show_take(self.raw,self.processed)
+        elif self.raw:
+            self.scope.show_take(None,None)
+            self.before.set_text('INPUT     —')
+            self.after.set_text('OUTPUT     —')
 
     def dashboard(self):
         self.source = Gtk.DropDown(hexpand=True)
@@ -335,6 +342,10 @@ class Panel(Adw.ApplicationWindow):
              ('3.1 kHz · Clarity','EqClarityDb'),('8.2 kHz · Air','EqAirDb')]),
              self.slider('De-esser','EqDeEsserAmount',0,1,.01))
         self.studio.append(self.eq)
+        self.dynamics = column(self.slider('Leveling','VoiceSmoothingAgc',0,1,.01),
+                               self.slider('Silence gate','SilenceCleanup',0,1,.01),
+                               self.slider('Isolation','NeuralVoiceIsolation',.1,1,.01))
+        self.studio.append(card(self.flag('Override preset dynamics','ManualDynamics'),self.dynamics))
         self.studio.append(card(self.option('Microphone type','MicType',['Condenser','Dynamic','Headset','Laptop / webcam']),
             self.flag('Reduce keyboard clicks','KeyboardClickShaver'),self.flag('Tame loud shouts','ClutchScreamTamer'),
             self.flag('Lift quiet speech','WhisperBoostEnabled'),self.flag('Sleep during silence','EcoIdleGpuSleep')))
@@ -515,6 +526,7 @@ class Panel(Adw.ApplicationWindow):
             w.set_sensitive(not locked)
         for w in (self.mode,self.thresholds,self.studio):
             w.set_sensitive(self.ai and not busy)
+        self.dynamics.set_visible(self.config['ManualDynamics'])
         self.eq.set_sensitive(self.config['TonePreset']==4)
         self.start.set_sensitive(not busy and (running or (valid and available)))
         self.start.set_label('Stop' if running else 'Start')
@@ -530,8 +542,11 @@ class Panel(Adw.ApplicationWindow):
         self.rec.set_sensitive(not locked and valid and available)
         self.cal.set_sensitive(not locked and valid)
         self.stop_test.set_visible(busy)
-        self.raw_btn.set_sensitive(not locked and bool(self.raw))
-        self.fx_btn.set_sensitive(not locked and bool(self.processed))
+        playing = busy and self.job.action in ('original','processed')
+        self.raw_btn.set_sensitive((not locked or playing) and bool(self.raw))
+        self.fx_btn.set_sensitive((not locked or playing) and bool(self.processed))
+        for w,key in ((self.raw_btn,'original'),(self.fx_btn,'processed')):
+            (w.add_css_class if playing and self.job.side==key else w.remove_css_class)('suggested-action')
         self.redo.set_sensitive(not locked and bool(self.raw) and available)
         self.discard.set_sensitive(not locked and bool(self.raw))
         self.accept.set_visible(bool(self.suggestion) and not locked)
@@ -552,6 +567,8 @@ class Panel(Adw.ApplicationWindow):
             msg = 'Lightweight processing  ·  Choose AI for Studio EQ and voice isolation.'
         else:
             msg = 'Ready  ·  Start to create your virtual microphone, or try Test Lab first.'
+        if self.nav[1].get_active() and running:
+            msg = 'Stop live processing to start a private test.'
         self.notice.set_text(msg)
         status = ('Testing' if busy else 'Stopped' if not running else 'Stopping' if self.session.halt.is_set()
                   else 'Starting' if not ready else 'Enrolling' if self.recording else 'Muted' if self.muted else 'Live')
@@ -566,10 +583,11 @@ class Panel(Adw.ApplicationWindow):
             return
         self.small = not self.small
         if self.small:
-            self.normal_size = (self.get_width(),self.get_height())
+            self.normal_size = (max(860,self.get_width()),max(725,self.get_height()))
         for w in (self.rail,self.stack,self.top,self.notice):
             w.set_visible(not self.small)
         self.graph.set_visible(self.small or self.nav[0].get_active() or self.nav[1].get_active() or self.nav[2].get_active())
+        self.title_label.set_visible(not self.small)
         self.scope.set_size_request(-1,78 if self.small else 134)
         self.set_default_size(*((530,226) if self.small else self.normal_size))
 
@@ -658,6 +676,11 @@ class Panel(Adw.ApplicationWindow):
             self.say(info['message'])
 
     def test(self,action):
+        if self.job and self.job.action in ('original','processed') and action in ('original','processed'):
+            self.job.side = action
+            self.lab_text.set_text('Playing A · Original' if action=='original' else 'Playing B · Processed')
+            self.refresh()
+            return
         if self.job or self.session:
             return
         if action in ('record','calibrate'):
@@ -665,7 +688,7 @@ class Panel(Adw.ApplicationWindow):
             self.suggestion = None
             self.progress.set_fraction(0)
         self.job = studio.Audition(self.selected,action,self.ai,self.config.copy(),
-            self.processed if action=='processed' else self.raw,lambda *a:GLib.idle_add(self.test_event,*a))
+            (self.raw,self.processed) if action in ('original','processed') else self.raw,lambda *a:GLib.idle_add(self.test_event,*a))
         self.job_started = time.monotonic()
         self.lab_text.set_text(dict(original='Playing A · Original',processed='Playing B · Processed',
             render='Processing your take…',record='Speak normally for ten seconds.',calibrate='Stay silent for five seconds.')[action])
@@ -673,6 +696,9 @@ class Panel(Adw.ApplicationWindow):
         self.job.start()
 
     def test_event(self,kind,*args):
+        if kind=='playhead':
+            self.progress.set_fraction(args[0])
+            return
         if kind=='progress':
             seconds,db = args
             calibration = self.job.action=='calibrate'
@@ -699,7 +725,7 @@ class Panel(Adw.ApplicationWindow):
         elif action=='render':
             self.processed = value
             self.render_config = (self.ai,self.config.copy())
-            self.lab_text.set_text('Listen to A and B. Change a setting and reprocess this same take.')
+            self.lab_text.set_text('Switch A and B while listening, or change settings and reprocess this take.')
         elif action=='calibrate':
             self.suggestion,noise,peak,keys = value
             self.advice.set_text(f"Room {noise:.0f} dBFS   ·   Clicks {keys:.0f} dBFS   ·   Speech peak {peak:.0f} dBFS\n"
@@ -709,6 +735,9 @@ class Panel(Adw.ApplicationWindow):
         else:
             self.lab_text.set_text('Playback finished.')
         self.scope.show_take(self.raw,self.processed)
+        if self.raw:
+            self.before.set_text(f'ORIGINAL   {audio.level(self.raw):.0f} dBFS')
+            self.after.set_text(f'PROCESSED   {audio.level(self.processed):.0f} dBFS' if self.processed else 'PROCESSED   —')
         self.refresh()
 
     def apply_calibration(self):

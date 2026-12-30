@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir"/{DEBIAN,usr/bin,usr/lib/pipedown,usr/share/{applications,doc/pipedown}}
-cp -r ../Dsp app/{*.cs,*.csproj,*.py,*.css,build-ai} "$dir/usr/lib/pipedown/"
+cp -r ../Dsp app/{*.cs,*.csproj,*.py,*.css,*.svg,build-ai} "$dir/usr/lib/pipedown/"
 bash build-native.sh
 install -m755 app/pipedown-pw "$dir/usr/lib/pipedown/"
 if [[ -n ${PIPEDOWN_AI:-} ]]; then
