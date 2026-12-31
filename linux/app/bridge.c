@@ -15,6 +15,19 @@ static struct pw_main_loop *loop;
 static struct pw_stream *input, *output;
 static int16_t ring[8192];
 static uint32_t head, tail, limit;
+static void quit_loop(void *unused);
+static int ack_fd;
+static bool skip_capture;
+static void boundary(void *data, int fd, uint32_t events) {
+    char cmd, buf[4096];
+    if (read(fd, &cmd, 1) != 1) { quit_loop(NULL); return; }
+    // Serialized with receive_pcm, capture and publish on this same main loop.
+    while (read(STDIN_FILENO, buf, sizeof(buf)) > 0) {}
+    tail = head;
+    skip_capture = true;
+    if (pw_stream_flush(input, false) < 0 || pw_stream_flush(output, false) < 0 ||
+        write(ack_fd, &cmd, 1) != 1) quit_loop(NULL);
+}
 static void quit_loop(void *unused) { pw_main_loop_quit(loop); }
 static void on_signal(void *unused, int sig) { quit_loop(NULL); }
 
@@ -46,7 +59,8 @@ static void capture(void *data) {
     struct spa_data *d = &b->buffer->datas[0];
     uint32_t off = SPA_MIN(d->chunk->offset, d->maxsize);
     uint32_t bytes = SPA_MIN(d->chunk->size, d->maxsize-off) & ~1u;
-    if (d->data && bytes) {
+    if (skip_capture) skip_capture = false;
+    else if (d->data && bytes) {
         ssize_t sent = write(STDOUT_FILENO, (uint8_t *)d->data + off, bytes);
         if (sent < 0 && errno != EAGAIN && errno != EINTR) quit_loop(NULL);
     }
@@ -77,7 +91,7 @@ static const struct pw_stream_events out_events = {
 };
 
 int main(int argc, char **argv) {
-    if (argc != 3) return 2;
+    if (argc != 5) return 2;
     signal(SIGPIPE,SIG_IGN);
     pw_init(NULL,NULL);
     loop = pw_main_loop_new(NULL);
@@ -110,8 +124,12 @@ int main(int argc, char **argv) {
             PW_STREAM_FLAG_MAP_BUFFERS,&fmt,1)<0) return 6;
     pw_loop_add_signal(l,SIGTERM,on_signal,NULL);
     struct spa_source *io = pw_loop_add_io(l,0,SPA_IO_IN|SPA_IO_HUP|SPA_IO_ERR,false,receive_pcm,NULL);
-    if (!io) return 7;
+    ack_fd = atoi(argv[4]);
+    struct spa_source *control = pw_loop_add_io(l,atoi(argv[3]),SPA_IO_IN|SPA_IO_HUP|SPA_IO_ERR,
+                                                 false,boundary,NULL);
+    if (!io || !control) return 7;
     pw_main_loop_run(loop);
+    pw_loop_destroy_source(l,control);
     pw_loop_destroy_source(l,io);
     pw_stream_destroy(output);
     pw_stream_destroy(input);
@@ -119,3 +137,4 @@ int main(int argc, char **argv) {
     pw_deinit();
     return 0;
 }
+

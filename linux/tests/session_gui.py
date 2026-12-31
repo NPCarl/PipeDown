@@ -87,8 +87,11 @@ with ExitStack() as stack:
             wait(lambda:panel.app_query is None and 'pd_change' not in panel.devices)
         click(panel.mute)
         assert panel.session.muted
+        if cycle==0:
+            wait(lambda:not panel.session.switching and panel.status.get_text()=="Muted")
         click(panel.mute)
         assert not panel.session.muted
+        wait(lambda:not panel.session.switching and panel.status.get_text()=="Live")
         click(panel.start)
         wait(lambda:panel.session is None)
         wait(lambda:audio.SOURCE not in audio.pulse('list','short','sources'))

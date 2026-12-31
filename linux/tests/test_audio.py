@@ -101,7 +101,7 @@ class TestAudio(unittest.TestCase):
                 s = audio.Session('mic', False, audio.DEFAULT, muted, lambda *a: events.append(a))
                 data = array('h', (int(24000*math.sin(i*.06)) for i in range(480*12)))
                 s.launch = lambda *a,**kw: SimpleNamespace(stdout=io.BytesIO(data.tobytes()))
-                with patch.object(audio.os, 'write', lambda fd,block: output.append(block)):
+                with patch.object(audio.os, 'write', lambda fd,block: output.append(block) or len(block)):
                     s.run()
                 self.assertEqual(len(output), 12)
                 self.assertEqual(any(b''.join(output)), not muted)

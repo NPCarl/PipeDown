@@ -59,6 +59,19 @@ def run():
             audio.exact(recorder.stdout,960)
         assert not any(audio.exact(recorder.stdout,9600)), 'Mute failed'
         writer.join(4)
+        s.muted = False
+        for _ in range(80):
+            audio.exact(recorder.stdout,960)
+        assert s.ready and not s.switching and s.is_alive(),events[-2:]
+        assert not any(audio.exact(recorder.stdout,9600)), 'Muted backlog replayed'
+        second = sp.Popen(['pacat','--device='+key,'--raw','--format=s16le','--rate=48000',
+                           '--channels=1','--latency-msec=25'], stdin=sp.PIPE)
+        stack.callback(audio.terminate,second)
+        writer = threading.Thread(target=second.communicate,args=(tone.tobytes(),))
+        writer.start()
+        assert max(audio.level(audio.exact(recorder.stdout,960)) for _ in range(150)) > -55, events[-2:]
+        writer.join(4)
+        print('PASS: unmute, silent backlog, fresh speech path')
     assert events[-1]==('done',''), events[-1]
     for _ in range(30):
         if audio.SOURCE not in audio.pulse('list','short','sources'):

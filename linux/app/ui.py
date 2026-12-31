@@ -191,6 +191,7 @@ class Panel(Adw.ApplicationWindow):
         self.controls = {}
         self.small = False
         self.normal_size = (988,790)
+        self.last_epoch = -1
         self.last_frame = self.blocked = 0
         self.cpu = 0
         self.recording = False
@@ -561,8 +562,8 @@ class Panel(Adw.ApplicationWindow):
         self.engine_name.set_text(('AI · PipeDown' if self.ai else 'SpeexDSP') +
                                   ('   /   '+self.override if self.override else ''))
         self.controls['ActivePreset'].set_sensitive(not self.config['Adaptive'])
-        self.enroll.set_sensitive(ready and self.ai and not self.recording)
-        self.block.set_sensitive(ready and self.ai and not self.recording and getattr(self,'blocked',0)<4)
+        self.enroll.set_sensitive(ready and self.ai and not self.muted and not self.session.switching and not self.recording)
+        self.block.set_sensitive(ready and self.ai and not self.muted and not self.session.switching and not self.recording and getattr(self,'blocked',0)<4)
         self.cancel.set_sensitive(self.recording)
         self.erase.set_sensitive(not locked and audio.PROFILE.exists())
         self.rec.set_sensitive(not locked and valid and available)
@@ -585,6 +586,8 @@ class Panel(Adw.ApplicationWindow):
             msg = 'Saved microphone disconnected. Reconnect or choose another.' if self.selected else 'Connect a microphone to get started.'
         elif running and self.session.halt.is_set():
             msg = self.stop_reason or 'Stopping the virtual microphone…'
+        elif running and self.session.switching:
+            msg = 'Clearing buffered audio…'
         elif running and not ready:
             msg = 'Starting the audio engine…'
         elif running and self.muted:
@@ -607,7 +610,7 @@ class Panel(Adw.ApplicationWindow):
             msg = 'Choose Stop above to end live audio before recording a private test.'
         self.notice.set_text(msg)
         status = ('Testing' if busy else 'Stopped' if not running else 'Stopping' if self.session.halt.is_set()
-                  else 'Starting' if not ready else 'Enrolling' if self.recording else 'Muted' if self.muted else 'Live')
+                  else 'Switching' if self.session.switching else 'Starting' if not ready else 'Enrolling' if self.recording else 'Muted' if self.muted else 'Live')
         self.status.set_text(status)
         for key in ('live','muted'):
             self.status.remove_css_class(key)
@@ -649,7 +652,7 @@ class Panel(Adw.ApplicationWindow):
 
     def enroll_voice(self,action):
         if self.session:
-            self.session.actions.put(action)
+            self.session.enroll(action)
 
     def clear_profiles(self):
         dialog = Adw.MessageDialog(transient_for=self,heading='Delete all voice profiles?',
@@ -700,7 +703,8 @@ class Panel(Adw.ApplicationWindow):
         self.metric.set_tooltip_text(f"Processing per block, excluding device latency. {drops} skipped blocks.")
         self.identity.set_text(('Enrolled' if info['target'] else 'No voice enrolled')+
                                f"   ·   {info['blocked']}/4 blocked" if self.ai else 'Select AI on the Dashboard to enroll.')
-        if self.last_frame==0 or self.recording != (info['progress']>0) or self.blocked!=info['blocked']:
+        if self.last_epoch != info.get('epoch') or self.last_frame==0 or self.recording != (info['progress']>0) or self.blocked!=info['blocked']:
+            self.last_epoch = info.get('epoch')
             self.recording = info['progress']>0
             self.blocked = info['blocked']
             self.refresh()
@@ -864,14 +868,37 @@ class Panel(Adw.ApplicationWindow):
             return
         self.scanning = True
         self.last_poll = time.monotonic()
+        check = self.session if self.session and self.session.ready else None
         def worker():
             try:
-                devices = audio.inputs()
+                rows = json.loads(audio.pulse('-f','json','list','sources'))
+                if check:
+                    GLib.idle_add(self.verify_output,check,any(r['name']==audio.SOURCE for r in rows))
+                devices = audio.inputs(rows)
                 server = audio.pulse('info')
                 GLib.idle_add(self.discovered,devices,'PipeWire' if 'PipeWire' in server else 'PulseAudio','')
             except Exception as exc:
                 GLib.idle_add(self.discovered,{},'Offline',str(exc))
         threading.Thread(target=worker,daemon=True).start()
+
+    def verify_output(self,session,present):
+        if self.closed or session is not self.session or session.halt.is_set():
+            return
+        if present:
+            session.missing_output = False
+            return
+        # Allow the server to finish registering a newly created virtual node.
+        if not getattr(session,'missing_output',False):
+            session.missing_output = True
+            GLib.timeout_add(1500,self.retry_output,session)
+            return
+        self.stop_reason = 'Virtual microphone disconnected. Restart processing.'
+        session.stop()
+
+    def retry_output(self,session):
+        if self.session is session:
+            self.scan()
+        return False
 
     def discovered(self,devices,server,error):
         self.scanning = False

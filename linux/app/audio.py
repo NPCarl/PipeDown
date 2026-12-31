@@ -5,6 +5,7 @@ import json
 import math
 import os
 import queue
+import select
 import struct
 import subprocess as sp
 import tempfile
@@ -35,8 +36,9 @@ def pulse(*args):
     return result.stdout.strip()
 
 
-def inputs():
-    rows = json.loads(pulse('-f', 'json', 'list', 'sources'))
+def inputs(rows=None):
+    if rows is None:
+        rows = json.loads(pulse('-f', 'json', 'list', 'sources'))
     return {r['name']: r.get('description') or r['name'] for r in rows
             if not r['name'].startswith('pipedown_echo_') and r['name'] != SOURCE and not r['name'].endswith('.monitor')
             and r.get('monitor_of_sink') in (None, 'n/a', 4294967295, '4294967295')}
@@ -261,31 +263,83 @@ def audio_stream(stack, session, source):
             raise RuntimeError('Missing PipeWire helper. Reinstall the Studio package.')
         if any(s['name']==SOURCE for s in json.loads(pulse('-f','json','list','sources'))):
             raise RuntimeError('PipeDown microphone already exists')
-        mic = session.launch([str(BRIDGE),source,'safe' if cfg.get('SafeBuffer') else 'fast'],
-                             stdin=sp.PIPE,stdout=sp.PIPE)
+        read_cmd, cmd = os.pipe()
+        ack, write_ack = os.pipe()
+        stack.callback(os.close,cmd)
+        stack.callback(os.close,ack)
+        try:
+            mic = session.launch([str(BRIDGE),source,'safe' if cfg.get('SafeBuffer') else 'fast',
+                                  str(read_cmd),str(write_ack)], stdin=sp.PIPE,stdout=sp.PIPE,
+                                 pass_fds=(read_cmd,write_ack))
+        finally:
+            os.close(read_cmd)
+            os.close(write_ack)
+        def reset(current):
+            os.write(cmd,b'R')
+            if not select.select([ack],[],[],2)[0] or os.read(ack,1)!=b'R':
+                raise RuntimeError('PipeWire did not confirm mute reset')
+            # Discard Python read-ahead as well as the kernel pipe backlog.
+            fd = current.stdout.fileno()
+            os.set_blocking(fd,False)
+            try:
+                while current.stdout.read(65536):
+                    pass
+            finally:
+                os.set_blocking(fd,True)
+            return current
+        session.reset_capture = reset
         stack.callback(terminate,mic)
         os.set_blocking(mic.stdin.fileno(),False)
         return mic,mic.stdin.fileno(),None
     fd, drain = stack.enter_context(virtual())
-    mic = session.launch(['parec', '--raw', '--device='+source, '--rate=48000',
+    def reset(current):
+        if current is not None:
+            session.retire(current)
+        return session.launch(['parec', '--raw', '--device='+source, '--rate=48000',
                           '--format=s16le', '--channels=1',
                           '--latency-msec='+('50' if cfg.get('SafeBuffer') else '24'),
                           '--process-time-msec=10', '--client-name=PipeDown',
                           '--property=node.dont-reconnect=true'], stdout=sp.PIPE)
-    return mic,fd,drain
+    session.reset_capture = reset
+    return reset(None),fd,drain
 
 
 class Session(threading.Thread):
     def __init__(self, source, ai, config, muted, send):
         super().__init__(daemon=True)
         self.source, self.ai, self.config, self.send = source, ai, config, send
-        self.muted = muted
+        self._privacy = (0, bool(muted))
+        self.applied = 0
+        self.reset_capture = None
         self.actions = queue.SimpleQueue()
         self.halt = threading.Event()
         self.children = []
         self.beat = time.monotonic()
         self.ready = False
         self.last_scan = 0.
+
+    @property
+    def muted(self):
+        return self._privacy[1]
+
+    @muted.setter
+    def muted(self, value):
+        epoch, old = self._privacy
+        if bool(value) != old:
+            self._privacy = (epoch+1, bool(value))
+
+    @property
+    def switching(self):
+        return self.applied != self._privacy[0]
+
+    def enroll(self, action):
+        version, muted = self._privacy
+        if not muted and self.applied == version:
+            self.actions.put((version, action))
+
+    def retire(self, child):
+        terminate(child)
+        self.children.remove(child)
 
     def launch(self, args, **kwargs):
         child = sp.Popen(args, **kwargs)
@@ -298,7 +352,7 @@ class Session(threading.Thread):
     def stop(self):
         if not self.halt.is_set():
             self.halt.set()
-            for child in self.children:
+            for child in tuple(self.children):
                 request_stop(child)
 
     def run(self):
@@ -306,8 +360,10 @@ class Session(threading.Thread):
         try:
             with ExitStack() as stack:
                 stack.callback(lambda: [terminate(p) for p in reversed(self.children)])
-                engine = Neural(self.launch) if self.ai else Light()
-                stack.callback(engine.close)
+                def fresh():
+                    return Neural(self.launch) if self.ai else Light()
+                engine = fresh()
+                stack.callback(lambda: engine and engine.close())
                 if not self.config['UniversalVoiceMode'] and not engine.info['target']:
                     raise RuntimeError('Select Any Voice and enroll your voice first.')
                 if self.source not in inputs():
@@ -315,38 +371,84 @@ class Session(threading.Thread):
                 from studio import Adaptive
                 adaptive = Adaptive()
                 mic, fd, drain = audio_stream(stack,self,self.source)
-                self.ready = True
                 self.beat = last = time.monotonic()
                 drops = 0
+                last_write = time.monotonic()
+                epoch = 0
                 while not self.halt.is_set():
+                    version, muted = self._privacy
+                    if version != epoch:
+                        if drain is not None:
+                            with suppress(BlockingIOError):
+                                os.read(drain,65536)
+                        if self.reset_capture is None:
+                            raise RuntimeError('Capture reset unavailable. Restart the microphone.')
+                        if self.config.get('Native'):
+                            mic = self.reset_capture(mic)
+                        if muted or version-epoch>1:
+                            # Discard all delay lines, pending enrollment and adaptive history.
+                            if self.ai:
+                                self.retire(engine.proc)
+                            else:
+                                engine.close()
+                            engine = None
+                            adaptive = Adaptive()
+                            engine = fresh()
+                        if not muted and not self.config.get('Native'):
+                            mic = self.reset_capture(mic)
+                        epoch = version
+                        if self._privacy[0]!=version:
+                            continue
+                        last = 0
                     block = exact(mic.stdout, engine.size)
+                    if version != self._privacy[0]:
+                        continue
                     try:
-                        action = self.actions.get_nowait()
+                        action_version, action = self.actions.get_nowait()
+                        if action_version != version:
+                            action = ''
                     except queue.Empty:
                         action = ''
                     start = time.monotonic()
+                    if muted:
+                        block = bytes(engine.size)
+                        action = ''
                     config = adaptive.apply(block, self.config)
                     out = engine.process(block, config, action)
+                    if version != self._privacy[0] or self.halt.is_set():
+                        continue
                     duration = (time.monotonic()-start)*1000
-                    if self.muted:
+                    if muted:
                         out = bytes(len(out))
+                    delivered = True
                     try:
-                        os.write(fd, out)
+                        if os.write(fd, out) != len(out):
+                            raise RuntimeError('Short write to virtual microphone')
                     except BlockingIOError:
                         try:
                             if drain is None:
                                 raise BlockingIOError
                             skipped = os.read(drain, 65536)
                             drops += len(skipped)//len(out)
-                            os.write(fd, out)
+                            if os.write(fd, out) != len(out):
+                                raise RuntimeError('Short write to virtual microphone')
                         except BlockingIOError:
                             drops += 1
+                            delivered = False
+                    if not delivered:
+                        if time.monotonic()-last_write > 2:
+                            raise RuntimeError('Virtual microphone is no longer accepting audio.')
+                        continue
+                    last_write = time.monotonic()
+                    self.ready = True
+                    self.applied = version
                     self.beat = time.monotonic()
                     if self.beat-last >= .08 or engine.info['message']:
-                        self.send('meter', level(block), level(out), dict(engine.info, ms=duration, preset=config['ActivePreset']), drops)
+                        self.send('meter', level(block), level(out), dict(engine.info, epoch=version, ms=duration, preset=config['ActivePreset']), drops)
                         last = self.beat
         except Exception as exc:
             if not self.halt.is_set() or isinstance(exc, CleanupError):
                 error = str(exc)
         finally:
+            self.ready = False
             self.send('done', error)
