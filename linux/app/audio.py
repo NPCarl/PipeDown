@@ -371,9 +371,10 @@ class Standby:
 
 
 class Session(threading.Thread):
-    def __init__(self, source, ai, config, muted, send):
+    def __init__(self, source, ai, config, muted, send, voicerig=None):
         super().__init__(daemon=True)
         self.source, self.ai, self.config, self.send = source, ai, config, send
+        self.voicerig = voicerig
         self._privacy = (0, bool(muted))
         self.applied = 0
         self.reset_capture = None
@@ -506,6 +507,8 @@ class Session(threading.Thread):
                         block = bytes(size)
                         action = ''
                     config = adaptive.apply(block, self.config)
+                    if self.voicerig is not None and self.voicerig.requires_dry_leveler_bypass():
+                        config = dict(config, BypassLevelerForVc=True)
                     out = bytes(size) if muted or replacing else engine.process(block, config, action)
                     if version != self._privacy[0] or self.halt.is_set():
                         continue
@@ -513,6 +516,11 @@ class Session(threading.Thread):
                     # Enforce enrollment silence at the transport boundary too.
                     if muted or action in ('target','blocked','cancel') or engine.info['progress']:
                         out = bytes(size)
+                    elif self.voicerig is not None and self.voicerig.enabled:
+                        try:
+                            out = self.voicerig.process_block(out, engine.info)
+                        except Exception:
+                            pass  # Never drop mic audio if VoiceRig hits an error
                     # Nonblocking writes may refuse whole blocks. Preserve short
                     # bursts without blocking capture or replaying across edges.
                     pending.append(out)

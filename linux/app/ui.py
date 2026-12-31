@@ -21,12 +21,15 @@ gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 import audio
 import studio
+from voicerig.pipeline import VoiceRigPipeline
+from voicerig_ui import VoiceRigPage
 
 SETTINGS = audio.DATA/'settings.json'
 AUTOSTART = Path(os.getenv('XDG_CONFIG_HOME') or Path.home()/'.config')/'autostart/io.github.pipedown.Linux.desktop'
 PAGES = [('Dashboard','audio-input-microphone-symbolic'),('Test Lab','media-playback-start-symbolic'),
-         ('Voice Studio','audio-volume-high-symbolic'),('Isolation','system-users-symbolic'),
-         ('Applications','view-grid-symbolic'),('Settings','preferences-system-symbolic')]
+         ('Voice Studio','audio-volume-high-symbolic'),('VoiceRig','applications-multimedia-symbolic'),
+         ('Isolation','system-users-symbolic'),('Applications','view-grid-symbolic'),
+         ('Settings','preferences-system-symbolic')]
 LEVELS = ['Full Muzzle', 'Selective Hearing', 'Polite Nod']
 TONES = ['Natural','Warm','Crisp','Deep','Custom']
 STYLE = Path(__file__).resolve().with_name('studio.css')
@@ -248,9 +251,11 @@ class Panel(Adw.ApplicationWindow):
         self.scroll = Gtk.ScrolledWindow(hexpand=True,vexpand=True,hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.scroll.set_child(self.center)
         self.toast.set_child(column(self.header,box(self.rail,self.scroll,gap=0),gap=0))
+        self.voicerig = VoiceRigPipeline(on_status=lambda m: self.voicerig_page.set_status_text(m) if hasattr(self, 'voicerig_page') else None)
         self.dashboard()
         self.lab()
         self.voice()
+        self.voicerig_page = VoiceRigPage(self, self.pages[3], self.voicerig, lambda m: self.toast.add_toast(Adw.Toast.new(m)))
         self.isolation()
         self.apps()
         self.settings()
@@ -267,7 +272,7 @@ class Panel(Adw.ApplicationWindow):
     def go(self, index):
         self.stack.set_visible_child_name(str(index))
         self.heading.set_text(PAGES[index][0])
-        self.graph.set_visible(self.small or index in (0,1,2))
+        self.graph.set_visible(self.small or index in (0,1,2,3))
         self.scroll.get_vadjustment().set_value(0)
         self.refresh()
         if index==1 and self.raw:
@@ -297,6 +302,9 @@ class Panel(Adw.ApplicationWindow):
             self.option('Noise reduction','ActivePreset',LEVELS),
             self.slider('Output gain','OutputGainDb',-10,15,.5,' dB'),
             self.flag('Adapt to steady room noise','Adaptive')))
+        self.open_voicerig = btn('Open VoiceRig',lambda:self.nav[3].set_active(True),'flat','applications-multimedia-symbolic')
+        self.pages[0].append(card(box(label('VoiceRig FX & AI','heading'),self.open_voicerig),
+            hint('Morph your voice, trigger Cinematic DSP, or invoke your AI Stunt Double (Ctrl+Shift+D) on the VoiceRig tab.')))
         self.pages[0].append(hint('Mute affects the virtual mic only. Other apps can still open your physical mic.'))
 
     def lab(self):
@@ -371,7 +379,7 @@ class Panel(Adw.ApplicationWindow):
         p.append(btn('Compare in Test Lab',lambda:self.nav[1].set_active(True)))
 
     def isolation(self):
-        p = self.pages[3]
+        p = self.pages[4]
         self.identity = label('Start the AI engine to load profiles.','heading')
         self.enroll = btn('Enroll me',lambda:self.enroll_voice('target'),'suggested-action')
         self.block = btn('Add blocked voice',lambda:self.enroll_voice('blocked'))
@@ -387,7 +395,7 @@ class Panel(Adw.ApplicationWindow):
         p.append(card(hint('Voice embeddings are stored locally without encryption. Stop processing to remove them.'),self.erase))
 
     def apps(self):
-        p = self.pages[4]
+        p = self.pages[5]
         self.clients = label('Start the microphone to see connected apps.')
         self.app_name = Gtk.Entry(placeholder_text='Process name, e.g. discord',hexpand=True)
         self.rule_preset = choice(list(studio.PRESETS),0,lambda v:None)
@@ -400,7 +408,7 @@ class Panel(Adw.ApplicationWindow):
         self.draw_rules()
 
     def settings(self):
-        p = self.pages[5]
+        p = self.pages[6]
         self.transport = choice(['PulseAudio compatible','Native PipeWire'],int(self.config['Native']),
                                 lambda i:self.set_value('Native',bool(i)))
         self.route = card(line('Audio path',self.transport),
@@ -412,8 +420,8 @@ class Panel(Adw.ApplicationWindow):
         p.append(card(line('Open on login',self.autostart),
             line('Keep a live mic running when the window closes',switch(self.background,self.keep_running)),
             hint('Reopen PipeDown from Applications to restore the window. Ctrl+Q always stops and quits.')))
-        p.append(card(label('Keyboard shortcuts','heading'),hint('Ctrl+Enter   Start / stop     ·     Ctrl+M   Mute     ·     Ctrl+K   Compact view'),
-            hint('For a global shortcut, bind pipedown --toggle-mute in your desktop settings.'),
+        p.append(card(label('Keyboard shortcuts','heading'),hint('Ctrl+Enter   Start / stop     ·     Ctrl+M   Mute     ·     Ctrl+K   Compact view     ·     Ctrl+Shift+D   AI Stunt Double'),
+            hint('For global shortcuts, bind pipedown --toggle-mute or pipedown --stunt-double in your desktop settings.'),
             btn('Quit PipeDown',self.quit_app)))
 
     def keep_running(self,on):
@@ -625,7 +633,7 @@ class Panel(Adw.ApplicationWindow):
             self.normal_size = (max(860,self.get_width()),max(725,self.get_height()))
         for w in (self.rail,self.stack,self.top,self.notice):
             w.set_visible(not self.small)
-        self.graph.set_visible(self.small or self.nav[0].get_active() or self.nav[1].get_active() or self.nav[2].get_active())
+        self.graph.set_visible(self.small or self.nav[0].get_active() or self.nav[1].get_active() or self.nav[2].get_active() or self.nav[3].get_active())
         self.title_label.set_visible(not self.small)
         self.scope.set_size_request(-1,78 if self.small else 134)
         self.set_default_size(*((530,226) if self.small else self.normal_size))
@@ -646,7 +654,7 @@ class Panel(Adw.ApplicationWindow):
         self.last_frame = 0
         self.stop_reason = ''
         self.session = audio.Session(self.selected,self.ai,self.config.copy(),self.muted,
-                                      lambda *a:GLib.idle_add(self.event,*a))
+                                      lambda *a:GLib.idle_add(self.event,*a), voicerig=self.voicerig)
         self.session.start()
         self.refresh()
 
@@ -967,7 +975,7 @@ class Panel(Adw.ApplicationWindow):
                 self.stop_reason = 'Audio stalled. Check the device and restart.'
                 self.notice.set_text(self.stop_reason)
                 self.session.stop()
-            elif self.app_query is None and now-self.last_apps>=2 and (self.rules or self.nav[4].get_active()):
+            elif self.app_query is None and now-self.last_apps>=2 and (self.rules or self.nav[5].get_active()):
                 self.last_apps = now
                 self.check_apps()
         if not self.subscription and now>=self.retry:
@@ -999,6 +1007,8 @@ class Panel(Adw.ApplicationWindow):
                 GLib.source_remove(source)
         if self.writing:
             self.save()
+        if hasattr(self, "voicerig"):
+            self.voicerig.close()
         self.disconnect_events()
         self.destroy()
 
@@ -1013,6 +1023,10 @@ class Studio(Adw.Application):
         css = Gtk.CssProvider()
         css.load_from_data(STYLE.read_bytes())
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(),css,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        stunt = Gio.SimpleAction.new('stunt_double', None)
+        stunt.connect('activate', lambda *_: self.panel.voicerig_page.fire_stunt_double() if self.panel else None)
+        self.add_action(stunt)
+        self.set_accels_for_action('app.stunt_double', ['<Control><Shift>d'])
         for name,method,key in [('mute','toggle_mute','m'),('start','toggle','Return'),
                                 ('compact','compact_view','k'),('quit','quit_app','q')]:
             action = Gio.SimpleAction.new(name,None)
@@ -1033,6 +1047,8 @@ class Studio(Adw.Application):
             return 1
         elif args == ['--toggle-mute']:
             self.panel.toggle_mute()
+        elif args == ['--stunt-double']:
+            self.panel.voicerig_page.fire_stunt_double()
         elif args == ['--stop']:
             if self.panel.session:
                 self.panel.session.stop()

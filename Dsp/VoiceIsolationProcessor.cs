@@ -864,7 +864,7 @@ public sealed class VoiceIsolationProcessor : IDisposable
             float activeSpeechFloorDb = settings.WhisperBoostEnabled ? -57f : -46f;
             bool userSpeakingNow = postGateDb > activeSpeechFloorDb &&
                                    (_dualGate.CurrentStatus is LiveSpeakerStatus.TargetSpeaking or LiveSpeakerStatus.BothSpeaking);
-            if (active)
+            if (active && !settings.BypassLevelerForVc)
             {
                 _voiceLeveler.ProcessHop(
                     stage2,

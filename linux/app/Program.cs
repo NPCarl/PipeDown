@@ -1,4 +1,5 @@
 using PipeDown.Dsp;
+using System.IO.MemoryMappedFiles;
 using System.Text.Json;
 using System.Runtime.InteropServices;
 
@@ -40,15 +41,40 @@ processor.LoadSavedProfiles(profiles.Voice, profiles.Target, profiles.Blocked);
 using var reader = new BinaryReader(Console.OpenStandardInput());
 using var writer = new BinaryWriter(Console.OpenStandardOutput());
 
+MemoryMappedViewAccessor? camShm = null;
+ulong camSeq = 0;
+float[]? lastCamRef = null;
+try
+{
+    var mmf = MemoryMappedFile.CreateFromFile("/dev/shm/pipedown_campp_emb_v1", FileMode.OpenOrCreate, null, 8 + 512 * 4);
+    camShm = mmf.CreateViewAccessor(0, 8 + 512 * 4);
+}
+catch { }
+
 void Reply(string message)
 {
     var t = processor.Telemetry;
+    var emb = processor.CamEncoder.LastLiveEmbedding;
+    if (camShm != null && emb != null && !ReferenceEquals(emb, lastCamRef) && emb.Length == 512)
+    {
+        lastCamRef = emb;
+        camSeq++;
+        camShm.Write(0, camSeq);
+        camShm.WriteArray(8, emb, 0, 512);
+        camSeq++;
+        camShm.Write(0, camSeq);
+    }
     byte[] json = JsonSerializer.SerializeToUtf8Bytes(new {
         message, target = processor.TseEngine.IsEnrolled,
         blocked = profiles.Blocked.VoiceSlotCount,
         state = t.IsEcoSleeping ? "Eco idle" : t.SpeakerStatus.ToString(),
         match = float.IsFinite(t.TargetSimilarity) ? t.TargetSimilarity : 0f,
-        progress = processor.IsRecordingEnrollment ? processor.EnrollmentProgress : 0f
+        progress = processor.IsRecordingEnrollment ? processor.EnrollmentProgress : 0f,
+        in_db = float.IsFinite(t.InputDb) ? t.InputDb : -70f,
+        out_db = float.IsFinite(t.OutputDb) ? t.OutputDb : -70f,
+        gate = float.IsFinite(t.GateGainLinear) ? t.GateGainLinear : 1f,
+        speaking = t.IsUserSpeaking,
+        tse = t.IsNeuralTseActive
     });
     writer.Write(json.Length);
     writer.Write(json);

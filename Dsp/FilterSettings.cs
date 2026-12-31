@@ -64,6 +64,8 @@ public sealed class FilterSettings
 
     /// <summary>Capsule-tailored presence clarity + subtle warmth + de-esser.</summary>
     public bool StudioTonePolish { get; set; } = true;
+    /// <summary>Bypass broadcast leveler/EQ so downstream neural VC receives clean uncolored 48 kHz dry voice.</summary>
+    public bool BypassLevelerForVc { get; set; } = false;
 
     // --- Voice Tone Style Presets & 4-Band Custom Vocal EQ (-6 .. +6 dB) + De-Esser ---
     public VoiceTonePreset TonePreset { get; set; } = VoiceTonePreset.Natural;
