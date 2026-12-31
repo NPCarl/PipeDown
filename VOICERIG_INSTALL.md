@@ -4,7 +4,7 @@ Development branch based on Linux Studio 0.3.5. No release or model installation
 The import commit preserves the supplied overlay for comparison. Use the tip of
 voicerig-dev for testing. Do not unzip the original files over it.
 
-On a Linux desktop with GTK4, libadwaita, python3-gi-cairo, NumPy and SpeexDSP,
+On a Linux desktop with GTK4, libadwaita, python3-gi-cairo, NumPy, FFmpeg and SpeexDSP,
 run from this checkout without replacing the installed package. Close Studio
 first. To keep saved settings separate, run the following from the repo root.
 
@@ -29,7 +29,7 @@ Publishing the .NET project alone does not provision those models or native libr
 The dry leveler bypass flag defaults off. Engine telemetry includes in_db,
 out_db, gate, speaking and tse. No global biometric file is written. The live
 rack handles 480 and 512 samples and clears history on privacy transitions.
-The packaged app imports only the CPU rack from the VoiceRig package.
+The packaged app imports only the CPU rack and profile importer from the VoiceRig package.
 
 Remaining overlay files are experimental source, excluded from the live path.
 The original worker setup and launcher are disabled. CUDA conversion lacks a

@@ -68,3 +68,27 @@ class VoiceRigTests(unittest.TestCase):
             return studio.render(raw, False, dict(audio.DEFAULT,RigOn=on,RigDrive=.9,
                                  RigSpace=.7,RigReact=True),None,threading.Event())
         self.assertNotEqual(render(False)[:len(raw)],render(True)[:len(raw)])
+
+    def test_reference_import(self):
+        import tempfile
+        import wave
+        from voicerig.profiles import ProfileManager
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root)/'sample.wav'
+            manager = ProfileManager(Path(root)/'profiles')
+            def create(seconds):
+                with wave.open(str(source),'wb') as f:
+                    f.setparams((2,2,16000,0,'NONE',''))
+                    wave_data = (10000*np.sin(np.arange(seconds*16000)*.1)).astype('<i2')
+                    f.writeframes(np.repeat(wave_data,2).tobytes())
+            create(12)
+            a,b = [manager.import_zero_shot_wav(source) for _ in range(2)]
+            self.assertNotEqual(a['id'],b['id'])
+            self.assertEqual(a['voice_engine']['live_backend'],'dsp_only')
+            with wave.open(str(manager.reference_wav_path(a)),'rb') as f:
+                self.assertEqual(f.getparams()[:4],(1,2,48000,480000))
+            before = set(manager.root.iterdir())
+            create(1)
+            with self.assertRaises(ValueError):
+                manager.import_zero_shot_wav(source)
+            self.assertEqual(set(manager.root.iterdir()),before)

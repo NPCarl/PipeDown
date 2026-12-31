@@ -6,7 +6,7 @@ trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir"/{DEBIAN,usr/bin,usr/lib/pipedown,usr/share/{applications,doc/pipedown}}
 cp -r ../Dsp app/{*.cs,*.csproj,*.py,*.css,*.svg,build-ai} "$dir/usr/lib/pipedown/"
 mkdir -p "$dir/usr/lib/pipedown/voicerig"
-cp app/voicerig/{__init__,rack}.py "$dir/usr/lib/pipedown/voicerig/"
+cp app/voicerig/{__init__,rack,profiles}.py "$dir/usr/lib/pipedown/voicerig/"
 rm -f "$dir/usr/lib/pipedown/voicerig_ui.py"
 bash build-native.sh
 install -m755 app/pipedown-pw "$dir/usr/lib/pipedown/"
@@ -29,7 +29,7 @@ Section: sound
 Priority: optional
 Architecture: amd64
 Maintainer: PipeDown Linux community port <pipedown@localhost.invalid>
-Depends: python3 (>= 3.10), python3-numpy, python3-gi, python3-gi-cairo, gir1.2-adw-1 (>= 1.2), gir1.2-gtk-4.0, pulseaudio-utils (>= 15), libspeexdsp1, libpipewire-0.3-0, libicu74 | libicu76 | libicu78 | libicu-dev
+Depends: python3 (>= 3.10), python3-numpy, ffmpeg, python3-gi, python3-gi-cairo, gir1.2-adw-1 (>= 1.2), gir1.2-gtk-4.0, pulseaudio-utils (>= 15), libspeexdsp1, libpipewire-0.3-0, libicu74 | libicu76 | libicu78 | libicu-dev
 Recommends: pipewire-pulse | pulseaudio
 Description: Local microphone filtering for PipeWire and PulseAudio
  GTK front end with a SpeexDSP processor and optional locally built

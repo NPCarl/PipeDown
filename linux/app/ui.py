@@ -430,6 +430,42 @@ class Panel(Adw.ApplicationWindow):
                          hint('Quiet phrases add room reflections. Loud phrases add grit.')))
         page.append(btn('Compare in Test Lab',lambda:self.nav[1].set_active(True)))
 
+        status = hint('Prepare 5–10 seconds of speech locally. Longer files use the first 10 seconds. Voice cloning is offline.')
+        def prepare(path):
+            if not path or not choose.get_sensitive():
+                return False
+            choose.set_sensitive(False)
+            status.set_text('Preparing reference…')
+            def done(message):
+                choose.set_sensitive(True)
+                status.set_text(message)
+                return False
+            def convert():
+                try:
+                    from voicerig.profiles import ProfileManager
+                    profile = ProfileManager().import_zero_shot_wav(path)
+                    message = 'Reference saved locally · ' + profile['display_name'] + ' · 48 kHz mono'
+                except Exception as exc:
+                    message = 'Import failed · ' + str(exc)
+                GLib.idle_add(done,message)
+            threading.Thread(target=convert,daemon=True).start()
+            return True
+        def browse():
+            dialog = Gtk.FileChooserNative.new('Choose reference audio',self,Gtk.FileChooserAction.OPEN,'Import','Cancel')
+            self.rig_dialog = dialog
+            def response(d,result):
+                if result == Gtk.ResponseType.ACCEPT and d.get_file():
+                    prepare(d.get_file().get_path())
+                d.destroy()
+                self.rig_dialog = None
+            dialog.connect('response',response)
+            dialog.show()
+        choose = btn('Import voice reference',browse)
+        drop = Gtk.DropTarget.new(Gio.File,Gdk.DragAction.COPY)
+        drop.connect('drop',lambda _,file,x,y:prepare(file.get_path()))
+        choose.add_controller(drop)
+        page.append(card(line('Drop audio here',choose),status))
+
     def isolation(self):
         p = self.pages[3]
         self.identity = label('Start the AI engine to load profiles.','heading')

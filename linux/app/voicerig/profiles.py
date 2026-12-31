@@ -355,40 +355,34 @@ class ProfileManager:
         return self.profile_dir(profile['id']) / rel
 
     def import_zero_shot_wav(self, wav_source: str | Path, display_name: str | None = None) -> dict[str, Any]:
-        """Create a new Character Profile from any 5-30s audio clip (auto-converted to 48 kHz mono WAV)."""
+        """Prepare reference audio only. Never activate an unverified backend."""
+        import tempfile
         src = Path(wav_source).expanduser().resolve()
         if not src.is_file():
-            raise FileNotFoundError(f'Audio clip not found: {src}')
-        label = (display_name or src.stem).strip()
-        slug = re.sub(r'[^a-zA-Z0-9]+', '_', label.lower()).strip('_') or 'cloned_voice'
-        folder = self.profile_dir(slug)
-        folder.mkdir(parents=True, exist_ok=True)
+            raise FileNotFoundError(src)
+        label = (display_name or src.stem).strip() or 'Voice'
+        slug = re.sub(r'[^a-zA-Z0-9]+', '_', label.lower()).strip('_')[:64] or 'voice'
+        folder = Path(tempfile.mkdtemp(prefix=slug+'_', dir=self.root))
         dst = folder / 'reference_10s.wav'
-
-        ffmpeg = shutil.which('ffmpeg')
-        if ffmpeg:
-            cmd = [
-                ffmpeg, '-y', '-i', str(src),
-                '-ac', '1', '-ar', '48000', '-sample_fmt', 's16', '-t', '30',
-                str(dst),
-            ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
-            if proc.returncode != 0:
-                raise RuntimeError(f'ffmpeg conversion failed: {proc.stderr.strip()[:200]}')
-        else:
-            # Validate native WAV when ffmpeg is unavailable
-            with wave.open(str(src), 'rb') as wf:
-                if wf.getsampwidth() != 2:
-                    raise RuntimeError('Install ffmpeg to import non-16-bit WAV files.')
-            shutil.copy2(src, dst)
-
-        profile = make_default_profile(
-            slug,
-            label,
-            reverb_preset='dry',
-            reverb_wet=0.0,
-            tts_style=f'Speak in the exact vocal character of {label}.',
-        )
-        profile['voice_engine']['live_backend'] = 'seed_vc_tiny_fp16'
-        self.save(profile)
-        return profile
+        try:
+            proc = subprocess.run([
+                'ffmpeg','-nostdin','-loglevel','error','-protocol_whitelist','file',
+                '-i',str(src),'-map','0:a:0','-t','10','-ar','48000','-ac','1',
+                '-c:a','pcm_s16le',str(dst)
+            ],capture_output=True,timeout=25)
+            if proc.returncode:
+                raise ValueError('Cannot decode the selected audio file.')
+            with wave.open(str(dst),'rb') as f:
+                if (f.getnchannels(), f.getsampwidth(), f.getframerate()) != (1,2,48000):
+                    raise ValueError('Unexpected reference audio format.')
+                if not 5*48000 <= f.getnframes() <= 10*48000:
+                    raise ValueError('Select at least five seconds of speech.')
+                import numpy as np
+                if np.max(np.abs(np.frombuffer(f.readframes(f.getnframes()),'<i2').astype(float))) < 32:
+                    raise ValueError('The reference is silent.')
+            profile = make_default_profile(folder.name,label)
+            self.save(profile)
+            return profile
+        except Exception:
+            shutil.rmtree(folder,ignore_errors=True)
+            raise
