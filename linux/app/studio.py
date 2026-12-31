@@ -121,11 +121,16 @@ def render(raw, ai, config, launch, stop):
             result.extend(rack.process(clean,config))
         return bytes(result)
 
+def isolation_key(ai, config):
+    return ai, {k:v for k,v in config.items() if not k.startswith('Rig')}
+
+
 class Audition(threading.Thread):
     def __init__(self, source, action, ai, config, sample, notify):
         super().__init__(daemon=True)
         self.source, self.action, self.ai, self.config = source, action, ai, config
         self.side = action
+        self.loop = False
         self.sample, self.notify = sample, notify
         self.halt = threading.Event()
         self.children = []
@@ -143,6 +148,32 @@ class Audition(threading.Thread):
             self.halt.set()
             for p in self.children:
                 audio.request_stop(p)
+
+    def playback_blocks(self):
+        from voicerig import Rack
+        original, isolated = self.sample
+        size = 1024 if self.ai else 960
+        rack = Rack(size)
+        total = max(len(original),len(isolated))
+        if not total:
+            return
+        while True:
+            rack.reset()
+            for pos in range(0,total,size):
+                if self.halt.is_set():
+                    raise InterruptedError
+                if pos % (10*size) == 0:
+                    self.notify('playhead',pos/total)
+                # Keep the room history current even on A so switching to B is immediate.
+                wet = rack.process(isolated[pos:pos+size].ljust(size,bytes(1)),self.config)
+                yield original[pos:pos+size].ljust(size,bytes(1)) if self.side=='original' else wet
+            if self.side != 'original' and self.config.get('RigOn'):
+                for _ in range(36):
+                    if self.halt.is_set():
+                        raise InterruptedError
+                    yield rack.process(bytes(size),self.config)
+            if not self.loop:
+                break
 
     def capture(self, seconds):
         if self.source not in audio.inputs():
@@ -168,20 +199,13 @@ class Audition(threading.Thread):
             elif self.action == 'record':
                 value = self.capture(10)
             elif self.action == 'render':
-                value = render(self.sample,self.ai,self.config,self.launch,self.halt)
+                # Cache isolation only. The pad is evaluated during playback.
+                value = render(self.sample,self.ai,dict(self.config,RigOn=False),self.launch,self.halt)
             else:
                 p = self.launch(['pacat','--raw','--rate=48000','--channels=1',
                                  '--format=s16le','--latency-msec=50'],stdin=sp.PIPE,bufsize=0)
-                original,filtered = self.sample
-                total = max(len(original),len(filtered))
-                # Keep a single playback stream open and change tracks at 10 ms boundaries.
-                for pos in range(0,total,960):
-                    if self.halt.is_set():
-                        raise InterruptedError
-                    track = original if self.side == 'original' else filtered
-                    p.stdin.write(track[pos:pos+960].ljust(960,b'\0'))
-                    if pos % 9600 == 0:
-                        self.notify('playhead',pos/total)
+                for block in self.playback_blocks():
+                    p.stdin.write(block)
                 p.stdin.close()
                 p.wait(timeout=3)
                 self.notify('playhead',1.)

@@ -18,10 +18,10 @@ class Rack:
         self.previous = np.zeros(n)
         # Deterministic early reflections and a diffuse decay, partitioned by hop.
         t = np.arange(36*n)/RATE
-        ir = np.random.default_rng(17).normal(size=len(t))*np.exp(-18*t)
+        ir = np.random.default_rng(17).normal(size=len(t))*np.exp(-10*t)
         ir[t < .019] = 0
         ir /= np.linalg.norm(ir)
-        ir[[1008, 1536, 2208]] += [.6, -.38, .25]
+        ir[[1008, 1536, 2208, 5856, 11040]] += [.55, -.38, .25, .84, .46]
         self.room = np.fft.rfft(ir.reshape(-1,n), 2*n, axis=1)
         self.history = np.zeros_like(self.room)
         self.tail = np.zeros(n)
@@ -32,7 +32,7 @@ class Rack:
         self.history.fill(0)
         self.tail.fill(0)
         self.previous.fill(0)
-        self.radio = self.drive = self.space = 0.
+        self.radio = self.drive = self.space = self.envelope = 0.
         self.active = False
 
     def process(self, pcm, cfg):
@@ -55,11 +55,21 @@ class Rack:
         band = np.fft.irfft(np.fft.rfft(np.concatenate((self.previous,x)))*self.band)[self.n:]
         self.previous[:] = x
         x += (band-x)*(self.radio+(radio-self.radio)*self.ramp)
-        x += (np.tanh(4*x)*.65-x)*(self.drive+(drive-self.drive)*self.ramp)
+        # Follow speech level so quiet microphones can still reach saturation.
+        self.envelope = max(float(rms), self.envelope*.94)
+        amount = self.drive+(drive-self.drive)*self.ramp
+        strength = 1+amount*min(96., 4./max(.02,self.envelope))
+        grit = np.tanh(strength*x)*min(.75,2.7*self.envelope)
+        x += (grit-x)*amount
         self.history[1:] = self.history[:-1]
         self.history[0] = np.fft.rfft(x, 2*self.n)
         wet = np.fft.irfft(np.sum(self.history*self.room, axis=0))
-        x += (wet[:self.n]+self.tail)*.6*(self.space+(space-self.space)*self.ramp)
+        mix = self.space+(space-self.space)*self.ramp
+        x = x*(1-.70*mix) + (wet[:self.n]+self.tail)*.78*mix
+        # Soft knee keeps loud reflections from clipping at extreme settings.
+        peak = np.abs(x)
+        hot = peak > .78
+        x[hot] = np.sign(x[hot])*(.78+.21*np.tanh((peak[hot]-.78)/.21))
         self.tail[:] = wet[self.n:]
         self.radio, self.drive, self.space = radio, drive, space
         return np.clip(np.rint(x*32768), -32768, 32767).astype('<i2').tobytes()

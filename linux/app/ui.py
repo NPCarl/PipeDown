@@ -18,7 +18,7 @@ import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
 gi.require_version('Adw', '1')
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 import audio
 import studio
 import voicerig
@@ -274,7 +274,7 @@ class Panel(Adw.ApplicationWindow):
     def go(self, index):
         self.stack.set_visible_child_name(str(index))
         self.heading.set_text(PAGES[index][0])
-        self.graph.set_visible(self.small or index in (0,1,2,6))
+        self.graph.set_visible(self.small or index in (0,1,2))
         self.scroll.get_vadjustment().set_value(0)
         self.refresh()
         if index==1 and self.raw:
@@ -377,10 +377,30 @@ class Panel(Adw.ApplicationWindow):
         p.append(self.studio)
         p.append(btn('Compare in Test Lab',lambda:self.nav[1].set_active(True)))
 
+    def clear_rig_take(self):
+        if not self.job and not self.session:
+            self.clear_take()
+
+    def set_loop(self,enabled):
+        if self.job and self.job.action in ('original','processed'):
+            self.job.loop = enabled
+
     def voice_rig(self):
         page = self.pages[6]
-        page.append(card(self.flag('VoiceRig master','RigOn'),
-                         hint('CPU effects after isolation  ·  48 kHz mono  ·  Live and Test Lab')))
+        self.rig_record = btn('Record 10 s',lambda:self.test('render' if self.raw and not self.processed else 'record'),'suggested-action')
+        self.rig_stop = btn('Stop',self.cancel_test,'destructive-action')
+        self.rig_a = btn('A · Original',lambda:self.test('original'))
+        self.rig_b = btn('B · VoiceRig',lambda:self.test('processed'))
+        self.rig_loop = Gtk.CheckButton(label='Loop')
+        self.rig_loop.connect('toggled',lambda w:self.set_loop(w.get_active()))
+        self.rig_status = hint('')
+        self.rig_progress = Gtk.ProgressBar()
+        self.lab_text.bind_property('label',self.rig_status,'label',GObject.BindingFlags.SYNC_CREATE)
+        self.progress.bind_property('fraction',self.rig_progress,'fraction',GObject.BindingFlags.SYNC_CREATE)
+        page.append(card(box(self.flag('VoiceRig master','RigOn'),self.rig_loop,self.rig_stop),
+                         box(self.rig_record,self.rig_a,self.rig_b,btn('Discard',self.clear_rig_take,'flat')),
+                         self.rig_progress,self.rig_status,
+                         hint('Record once. Play B and drag to hear changes. A stays dry. Recording uses your physical mic even when muted.')))
         pad = Gtk.DrawingArea(hexpand=True,content_height=170)
         self.rig_pad = pad
         def draw(_,cr,w,h):
@@ -409,9 +429,10 @@ class Panel(Adw.ApplicationWindow):
         def move(x,y):
             drive = (x-12)/max(1,pad.get_width()-24)
             space = 1-(y-12)/max(1,pad.get_height()-24)
-            self.apply_values({'RigDrive':round(min(1,max(0,drive)),2),
+            self.apply_values({'RigOn':True,'RigDrive':round(min(1,max(0,drive)),2),
                                'RigSpace':round(min(1,max(0,space)),2)})
             pad.queue_draw()
+        self.rig_move = move
         drag = Gtk.GestureDrag.new()
         drag.connect('drag-begin',lambda _,x,y:move(x,y))
         def update(g,dx,dy):
@@ -420,7 +441,7 @@ class Panel(Adw.ApplicationWindow):
                 move(x+dx,y+dy)
         drag.connect('drag-update',update)
         pad.add_controller(drag)
-        page.append(card(label('Drive →     Room ↑','heading'),pad,
+        page.append(card(label('Clean → Distorted      ·      Dry ↑ Echo','heading'),pad,
                          self.slider('Drive','RigDrive',0,1,.01),
                          self.slider('Room','RigSpace',0,1,.01)))
         for key in ('RigDrive','RigSpace'):
@@ -428,7 +449,7 @@ class Panel(Adw.ApplicationWindow):
         page.append(card(self.flag('Radio comms','RigRadio'),
                          self.flag('React to volume','RigReact'),
                          hint('Quiet phrases add room reflections. Loud phrases add grit.')))
-        page.append(btn('Compare in Test Lab',lambda:self.nav[1].set_active(True)))
+
 
         status = hint('Prepare 5–10 seconds of speech locally. Longer files use the first 10 seconds. Voice cloning is offline.')
         def prepare(path):
@@ -653,7 +674,9 @@ class Panel(Adw.ApplicationWindow):
         if self.session:
             self.session.config = self.effective()
             self.session.muted = self.muted
-        if self.raw and self.processed and self.render_config != (self.ai,self.config):
+        if self.job and self.job.action in ('original','processed'):
+            self.job.config = self.config.copy()
+        if self.raw and self.processed and self.render_config != studio.isolation_key(self.ai,self.config):
             self.processed = b''
             self.lab_text.set_text('Settings changed. Reprocess your original take to hear the difference.')
             if self.nav[1].get_active():
@@ -716,7 +739,14 @@ class Panel(Adw.ApplicationWindow):
         self.accept.set_visible(bool(self.suggestion) and not locked)
         self.compact.set_sensitive(not busy)
         for i,b in enumerate(self.nav):
-            b.set_sensitive(not busy or i==1)
+            b.set_sensitive(not busy or b.get_active())
+        self.rig_stop.set_visible(busy)
+        self.rig_record.set_sensitive(self.rec.get_sensitive())
+        self.rig_record.set_label('Refresh take' if self.raw and not self.processed and not busy else 'Record 10 s')
+        self.rig_a.set_sensitive(self.raw_btn.get_sensitive())
+        self.rig_b.set_sensitive(self.fx_btn.get_sensitive())
+        for button,side in ((self.rig_a,'original'),(self.rig_b,'processed')):
+            (button.add_css_class if playing and self.job.side==side else button.remove_css_class)('suggested-action')
         if not available:
             msg = 'AI engine missing. Install the full package or select Lightweight.'
         elif not valid:
@@ -743,7 +773,7 @@ class Panel(Adw.ApplicationWindow):
             msg = 'Lightweight processing  ·  Choose AI for Studio EQ and voice isolation.'
         else:
             msg = 'Ready  ·  Start to create your virtual microphone, or try Test Lab first.'
-        if self.nav[1].get_active() and running:
+        if (self.nav[1].get_active() or self.nav[6].get_active()) and running:
             msg = 'Choose Stop above to end live audio before recording a private test.'
         self.notice.set_text(msg)
         status = ('Testing' if busy else 'Stopped' if not running else 'Stopping' if self.session.halt.is_set()
@@ -762,7 +792,7 @@ class Panel(Adw.ApplicationWindow):
             self.normal_size = (max(860,self.get_width()),max(725,self.get_height()))
         for w in (self.rail,self.stack,self.top,self.notice):
             w.set_visible(not self.small)
-        self.graph.set_visible(self.small or self.nav[0].get_active() or self.nav[1].get_active() or self.nav[2].get_active() or self.nav[6].get_active())
+        self.graph.set_visible(self.small or self.nav[0].get_active() or self.nav[1].get_active() or self.nav[2].get_active())
         self.title_label.set_visible(not self.small)
         self.scope.set_size_request(-1,78 if self.small else 134)
         self.set_default_size(*((530,226) if self.small else self.normal_size))
@@ -873,6 +903,7 @@ class Panel(Adw.ApplicationWindow):
             self.progress.set_fraction(0)
         self.job = studio.Audition(self.selected,action,self.ai,self.config.copy(),
             (self.raw,self.processed) if action in ('original','processed') else self.raw,lambda *a:GLib.idle_add(self.test_event,*a))
+        self.job.loop = self.nav[6].get_active() and self.rig_loop.get_active()
         self.job_started = self.job_beat = time.monotonic()
         self.lab_text.set_text(dict(original='Playing A · Original',processed='Playing B · Processed',
             render='Processing your take…',record='Speak normally for ten seconds.',calibrate='Stay silent for five seconds.')[action])
@@ -914,11 +945,11 @@ class Panel(Adw.ApplicationWindow):
             return
         elif action=='render':
             self.processed = value
-            self.render_config = (self.ai,self.config.copy())
+            self.render_config = studio.isolation_key(self.ai,self.config)
             peak = self.take_peak if self.take_peak is not None else audio.level(self.raw)
             self.lab_text.set_text('Very quiet input. Check the selected mic and its input volume.' if peak < -45 else
                                    'Input near clipping. Lower the microphone volume and record again.' if peak >= -1 else
-                                   'Press B to hear the filtered take. Switch to A at any time to compare.')
+                                   'Play B and move the pad to hear changes. Select A for the original.')
         elif action=='calibrate':
             self.suggestion,noise,peak,keys = value
             self.advice.set_text(f"Room {noise:.0f} dBFS   ·   Clicks {keys:.0f} dBFS   ·   Speech peak {peak:.0f} dBFS\n"
@@ -1096,7 +1127,8 @@ class Panel(Adw.ApplicationWindow):
         now = time.monotonic()
         if self.job and not self.job.halt.is_set():
             streaming = self.job.action != 'render'
-            if now-self.job_started>50 or (streaming and now-self.job_beat>8):
+            looping = self.job.loop and self.job.action in ('original','processed')
+            if (not looping and now-self.job_started>50) or (streaming and now-self.job_beat>8):
                 self.test_error = 'Audio stalled. Check the sound device and try again.'
                 self.cancel_test()
         if self.session and not self.session.halt.is_set():

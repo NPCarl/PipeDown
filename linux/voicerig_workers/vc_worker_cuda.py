@@ -1,113 +1,294 @@
 #!/usr/bin/env python3
-"""GTX 1660 SUPER (6 GB CUDA, venv-cuda) Real-Time Voice Conversion Worker.
+"""GTX 1660 SUPER (6 GB CUDA, venv-cuda) Real-Time RVC v2 Voice Conversion Worker.
 
-Pinned strictly to CUDA_VISIBLE_DEVICES=0 with forced FP16 (Turing sm_75 has FP16
-Tensor Cores and no native BF16). Listens on Unix socket for 512-sample 48 kHz hops
-from PipeDown's linux/app/audio.py loop.
+Protocol v2 Unix domain socket server pinned strictly to CUDA_VISIBLE_DEVICES=0,
+FP16 only, with ZERO BF16 and ZERO CPU or resampling substitution.
+
+Run with:
+    python3 linux/voicerig_workers/vc_worker_cuda.py [--socket /path/to/vc_cuda.sock]
 """
 from __future__ import annotations
 
-import json
+import argparse
 import os
 import signal
 import socket
-import struct
 import sys
 from pathlib import Path
+from typing import Any
 
 os.environ.setdefault('CUDA_VISIBLE_DEVICES', '0')
 import numpy as np
 
+_APP_DIR = Path(__file__).resolve().parents[1] / 'app'
+if str(_APP_DIR) not in sys.path:
+    sys.path.insert(0, str(_APP_DIR))
+_WORKER_DIR = Path(__file__).resolve().parent
+if str(_WORKER_DIR) not in sys.path:
+    sys.path.insert(0, str(_WORKER_DIR))
+
+from voicerig.vc_protocol import (  # noqa: E402
+    ErrorCode,
+    Frame,
+    MsgType,
+    PROTOCOL_VERSION,
+    ProtocolError,
+    SUPPORTED_FRAME_SIZES,
+    SUPPORTED_SAMPLE_RATE,
+    WorkerState,
+    recv_frame,
+    send_frame,
+)
+from rvc_v2_cuda import (  # noqa: E402
+    CudaDeviceInfo,
+    CudaWorkerError,
+    RvcV2Config,
+    RvcV2CudaPipeline,
+    probe_cuda_device,
+    query_nvidia_smi,
+)
+
 RUNTIME_DIR = Path(os.getenv('XDG_RUNTIME_DIR') or '/tmp') / 'pipedown-voicerig'
-SOCK_PATH = RUNTIME_DIR / 'vc_cuda.sock'
+DEFAULT_SOCK_PATH = RUNTIME_DIR / 'vc_cuda.sock'
 
 
-def _simple_pitch_shift(hop: np.ndarray, semitones: float) -> np.ndarray:
-    """Zero-dependency linear-resample pitch fallback when an RVC/Seed-VC checkpoint isn't loaded yet."""
-    if abs(semitones) < 0.05:
-        return hop
-    ratio = 2.0 ** (semitones / 12.0)
-    n = len(hop)
-    idx = (np.arange(n, dtype=np.float32) * ratio) % n
-    lo = np.floor(idx).astype(np.int32)
-    hi = (lo + 1) % n
-    frac = idx - lo
-    return (hop[lo] * (1.0 - frac) + hop[hi] * frac).astype(np.float32)
+class VcWorkerServer:
+    """Protocol v2 state machine wrapping RvcV2CudaPipeline (no CPU fallback)."""
 
+    def __init__(self, device_id: int = 0):
+        self.device_id = int(device_id)
+        self.state = WorkerState.STARTING
+        self.last_error = ErrorCode.OK
+        self.last_error_detail = ''
+        self.device_info: CudaDeviceInfo | None = None
+        self.pipeline: RvcV2CudaPipeline | None = None
+        self.generation_id = 0
 
-class CudaVcEngine:
-    def __init__(self):
-        self.device = 'cpu'
-        self.torch = None
         try:
-            import torch
-            self.torch = torch
-            if torch.cuda.is_available():
-                self.device = 'cuda:0'
-                torch.backends.cudnn.benchmark = True
-                print(f'[vc_worker_cuda] CUDA ready on {torch.cuda.get_device_name(0)} (FP16)', flush=True)
+            self.device_info = probe_cuda_device(self.device_id)
+            self.state = WorkerState.UNINITIALIZED
+        except CudaWorkerError as exc:
+            self.state = WorkerState.UNSUPPORTED_GPU
+            self.last_error = exc.code
+            self.last_error_detail = exc.detail
+
+    def _capabilities_payload(self) -> dict[str, Any]:
+        gpu = (
+            {
+                'device_id': self.device_info.device_id,
+                'name': self.device_info.name,
+                'compute_cap': f'{self.device_info.compute_cap[0]}.{self.device_info.compute_cap[1]}',
+                'vram_total_mb': self.device_info.vram_total_mb,
+                'fp16': True,
+                'bf16': False,
+            }
+            if self.device_info
+            else None
+        )
+        return {
+            'protocol_version': PROTOCOL_VERSION,
+            'state': self.state.value,
+            'error_code': self.last_error.value,
+            'error_detail': self.last_error_detail,
+            'sample_rate': SUPPORTED_SAMPLE_RATE,
+            'frame_sizes': list(SUPPORTED_FRAME_SIZES),
+            'supported_backends': ['rvc_v2_onnx_fp16'],
+            'experimental_backends': {'seed_vc': 'experimental_unvalidated'},
+            'cpu_fallback_allowed': False,
+            'gpu': gpu,
+            'latency_budget_ms': self.pipeline.latency_budget_ms() if self.pipeline else {},
+        }
+
+    def handle_frame(self, frame: Frame) -> tuple[MsgType, dict[str, Any], bytes]:
+        if frame.msg_type == MsgType.HELLO:
+            return MsgType.CAPABILITIES, self._capabilities_payload(), b''
+
+        if frame.msg_type == MsgType.STATUS:
+            return MsgType.STATUS_REPLY, self._capabilities_payload(), b''
+
+        if frame.msg_type == MsgType.RESET:
+            self.generation_id = int(frame.meta.get('generation_id', self.generation_id + 1))
+            if self.pipeline is not None:
+                self.pipeline.reset()
+            return MsgType.RESET_ACK, {
+                'generation_id': self.generation_id,
+                'reason': str(frame.meta.get('reason', 'manual')),
+                'state': self.state.value,
+            }, b''
+
+        if frame.msg_type == MsgType.LOAD_MODEL:
+            return self._handle_load_model(frame.meta)
+
+        if frame.msg_type == MsgType.AUDIO_IN:
+            return self._handle_audio_in(frame)
+
+        return MsgType.ERROR, {
+            'code': ErrorCode.PROTOCOL_ERROR.value,
+            'state': self.state.value,
+            'detail': f'Unsupported message type {frame.msg_type}',
+        }, b''
+
+    def _handle_load_model(self, meta: dict[str, Any]) -> tuple[MsgType, dict[str, Any], bytes]:
+        self.state = WorkerState.LOADING
+        try:
+            cfg = RvcV2Config(
+                backend=str(meta.get('backend', 'rvc_v2_onnx_fp16')),
+                rvc_onnx=str(meta.get('rvc_onnx', '')),
+                contentvec_onnx=str(meta.get('contentvec_onnx', '')),
+                rmvpe_onnx=str(meta.get('rmvpe_onnx', '')),
+                faiss_index=str(meta.get('faiss_index', '')),
+                model_sample_rate=int(meta.get('model_sample_rate', 48000)),
+                speaker_id=int(meta.get('speaker_id', 0)),
+                frame_samples_48k=int(meta.get('frame_samples', 512)),
+                block_ms=float(meta.get('block_ms', 80.0)),
+                left_context_ms=float(meta.get('left_context_ms', 320.0)),
+                right_lookahead_ms=float(meta.get('right_lookahead_ms', 20.0)),
+                crossfade_ms=float(meta.get('crossfade_ms', 10.0)),
+                device_id=self.device_id,
+                precision=str(meta.get('precision', 'fp16')),
+            )
+            self.state = WorkerState.WARMING_UP
+            self.pipeline = RvcV2CudaPipeline(cfg)
+            self.state = WorkerState.READY
+            self.last_error = ErrorCode.OK
+            self.last_error_detail = ''
+            return MsgType.READY, {
+                'state': self.state.value,
+                'backend': cfg.backend,
+                'model_sample_rate': cfg.model_sample_rate,
+                'frame_samples': cfg.frame_samples_48k,
+                'latency_budget_ms': self.pipeline.latency_budget_ms(),
+            }, b''
+        except CudaWorkerError as exc:
+            self.pipeline = None
+            if exc.code in (ErrorCode.UNSUPPORTED_GPU, ErrorCode.CUDA_UNAVAILABLE):
+                self.state = WorkerState.UNSUPPORTED_GPU
+            elif exc.code in (ErrorCode.MODEL_MISSING, ErrorCode.MODEL_INVALID, ErrorCode.EXPERIMENTAL_BACKEND):
+                self.state = WorkerState.MODEL_MISSING
             else:
-                print('[vc_worker_cuda] CUDA not detected; running lightweight fallback.', flush=True)
-        except ImportError:
-            print('[vc_worker_cuda] PyTorch not installed in this venv; running DSP fallback.', flush=True)
+                self.state = WorkerState.FAILED
+            self.last_error = exc.code
+            self.last_error_detail = exc.detail
+            return MsgType.ERROR, {
+                'code': exc.code.value,
+                'state': self.state.value,
+                'detail': exc.detail,
+            }, b''
+        except Exception as exc:
+            self.pipeline = None
+            self.state = WorkerState.FAILED
+            self.last_error = ErrorCode.INFERENCE_FAILED
+            self.last_error_detail = str(exc)
+            return MsgType.ERROR, {
+                'code': ErrorCode.INFERENCE_FAILED.value,
+                'state': self.state.value,
+                'detail': str(exc),
+            }, b''
 
-        self._rvc_sessions: dict[str, object] = {}
-        self._seed_vc_loaded = False
+    def _handle_audio_in(self, frame: Frame) -> tuple[MsgType, dict[str, Any], bytes]:
+        if self.state != WorkerState.READY or self.pipeline is None:
+            return MsgType.ERROR, {
+                'code': (self.last_error if self.last_error != ErrorCode.OK else ErrorCode.NOT_READY).value,
+                'state': self.state.value,
+                'detail': self.last_error_detail or f'Worker not ready (state={self.state.value})',
+            }, b''
 
-    def process_hop(self, hop: np.ndarray, meta: dict) -> np.ndarray:
-        backend = meta.get('backend', 'dsp_only')
-        pitch = float(meta.get('pitch', 0.0))
-        # Hook point for ONNX/TensorRT RVC v2 (FP16) or Seed-VC Tiny (FP16) inference on cuda:0.
-        # If the checkpoint or Seed-VC repo isn't installed yet, gracefully apply clean pitch shift
-        # so the entire VoiceRig pipeline + XY Morph + DSP Rack works immediately end-to-end.
-        if backend == 'rvc_v2_fp16':
-            ckpt = Path(meta.get('rvc_checkpoint', ''))
-            if ckpt.is_file() and ckpt.suffix == '.onnx':
-                out = self._run_rvc_onnx(hop, ckpt, pitch)
-                if out is not None:
-                    return out
-        return _simple_pitch_shift(hop, pitch)
+        gen_id = int(frame.meta.get('generation_id', 0))
+        seq_id = int(frame.meta.get('seq_id', 0))
+        sample_count = int(frame.meta.get('sample_count', 0))
+        pcm_format = str(frame.meta.get('pcm_format', 's16le'))
 
-    def _run_rvc_onnx(self, hop: np.ndarray, ckpt: Path, pitch: float) -> np.ndarray | None:
+        if sample_count != self.pipeline.cfg.frame_samples_48k:
+            return MsgType.ERROR, {
+                'code': ErrorCode.SAMPLE_COUNT_MISMATCH.value,
+                'state': self.state.value,
+                'detail': f'Expected {self.pipeline.cfg.frame_samples_48k} samples, got {sample_count}',
+            }, b''
+
+        expected_bytes = sample_count * (2 if pcm_format == 's16le' else 4)
+        if len(frame.pcm) != expected_bytes:
+            return MsgType.ERROR, {
+                'code': ErrorCode.SAMPLE_COUNT_MISMATCH.value,
+                'state': self.state.value,
+                'detail': f'Expected {expected_bytes} PCM bytes ({pcm_format}), got {len(frame.pcm)}',
+            }, b''
+
+        if gen_id != self.generation_id:
+            self.generation_id = gen_id
+            self.pipeline.reset()
+
+        if pcm_format == 's16le':
+            hop_f32 = np.frombuffer(frame.pcm, dtype='<i2').astype(np.float32) / 32768.0
+        else:
+            hop_f32 = np.frombuffer(frame.pcm, dtype='<f4').copy()
+
         try:
-            import onnxruntime as ort
-            key = str(ckpt)
-            if key not in self._rvc_sessions:
-                providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
-                self._rvc_sessions[key] = ort.InferenceSession(key, providers=providers)
-            # Model-specific tensor wiring depends on exported RVC ONNX graph inputs;
-            # keep fallback active until user drops in their exported RVC ONNX checkpoint.
-            return _simple_pitch_shift(hop, pitch)
-        except Exception:
-            return None
+            out_f32, infer_ms = self.pipeline.process_hop_48k(
+                hop_f32,
+                pitch_semitones=float(frame.meta.get('pitch_semitones', 0.0)),
+                index_rate=float(frame.meta.get('index_rate', 0.0)),
+                protect=float(frame.meta.get('protect', 0.33)),
+            )
+            if pcm_format == 's16le':
+                out_bytes = np.clip(np.rint(out_f32 * 32768.0), -32768, 32767).astype('<i2').tobytes()
+            else:
+                out_bytes = out_f32.astype('<f4').tobytes()
+            smi = query_nvidia_smi(self.device_id)
+            vram_used = smi[3] if smi else 0.0
+            return MsgType.AUDIO_OUT, {
+                'generation_id': gen_id,
+                'seq_id': seq_id,
+                'sample_count': sample_count,
+                'pcm_format': pcm_format,
+                'infer_ms': round(infer_ms, 3),
+                'vram_used_mb': vram_used,
+                'state': self.state.value,
+            }, out_bytes
+        except CudaWorkerError as exc:
+            self.state = WorkerState.FAILED
+            self.last_error = exc.code
+            self.last_error_detail = exc.detail
+            return MsgType.ERROR, {
+                'code': exc.code.value,
+                'state': self.state.value,
+                'detail': exc.detail,
+            }, b''
+        except Exception as exc:
+            self.state = WorkerState.FAILED
+            self.last_error = ErrorCode.INFERENCE_FAILED
+            self.last_error_detail = str(exc)
+            return MsgType.ERROR, {
+                'code': ErrorCode.INFERENCE_FAILED.value,
+                'state': self.state.value,
+                'detail': str(exc),
+            }, b''
 
 
-def recv_exact(conn: socket.socket, n: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < n:
-        chunk = conn.recv(n - len(buf))
-        if not chunk:
-            raise ConnectionResetError
-        buf.extend(chunk)
-    return bytes(buf)
+def serve_forever(sock_path: Path, device_id: int = 0) -> int:
+    sock_path.parent.mkdir(parents=True, exist_ok=True)
+    if sock_path.exists():
+        sock_path.unlink()
 
-
-def main() -> int:
-    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
-    if SOCK_PATH.exists():
-        SOCK_PATH.unlink()
-
-    engine = CudaVcEngine()
+    server = VcWorkerServer(device_id=device_id)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(str(SOCK_PATH))
+    srv.bind(str(sock_path))
+    os.chmod(sock_path, 0o600)
     srv.listen(2)
-    print(f'[vc_worker_cuda] Listening on {SOCK_PATH}', flush=True)
+    print(
+        f'[vc_worker_cuda] Listening on {sock_path} '
+        f'(state={server.state.value}, error={server.last_error.value})',
+        flush=True,
+    )
 
     stop = False
+
     def _sig(*_):
         nonlocal stop
         stop = True
-        srv.close()
+        try:
+            srv.close()
+        except OSError:
+            pass
 
     signal.signal(signal.SIGINT, _sig)
     signal.signal(signal.SIGTERM, _sig)
@@ -120,18 +301,33 @@ def main() -> int:
         with conn:
             while not stop:
                 try:
-                    meta_len, pcm_len = struct.unpack('<II', recv_exact(conn, 8))
-                    meta = json.loads(recv_exact(conn, meta_len).decode('utf-8'))
-                    pcm = recv_exact(conn, pcm_len)
-                    hop = np.frombuffer(pcm, dtype=np.float32).copy()
-                    out = engine.process_hop(hop, meta).astype(np.float32).tobytes()
-                    conn.sendall(struct.pack('<I', len(out)) + out)
-                except (ConnectionResetError, OSError, ValueError):
+                    frame = recv_frame(conn)
+                    reply_type, reply_meta, reply_pcm = server.handle_frame(frame)
+                    send_frame(conn, reply_type, reply_meta, reply_pcm)
+                except ProtocolError as exc:
+                    try:
+                        send_frame(
+                            conn,
+                            MsgType.ERROR,
+                            {'code': exc.code.value, 'state': server.state.value, 'detail': exc.message},
+                        )
+                    except OSError:
+                        pass
+                    break
+                except (ConnectionResetError, BrokenPipeError, OSError):
                     break
 
-    if SOCK_PATH.exists():
-        SOCK_PATH.unlink()
+    if sock_path.exists():
+        sock_path.unlink()
     return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description='PipeDown VoiceRig RVC v2 CUDA FP16 Worker')
+    ap.add_argument('--socket', type=Path, default=DEFAULT_SOCK_PATH, help='Unix domain socket path')
+    ap.add_argument('--device', type=int, default=0, help='CUDA device index (default: 0)')
+    args = ap.parse_args()
+    return serve_forever(args.socket, device_id=args.device)
 
 
 if __name__ == '__main__':

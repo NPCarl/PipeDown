@@ -60,15 +60,21 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(ui.Panel,'scan'), patch.
         b.set_active(True)
         tick(.18)
         assert panel.stack.get_visible_child_name()==str(i)
-    panel.nav[1].set_active(True)
+    panel.nav[6].set_active(True)
+    tick(.3)
     fixture = array('h', (int(19000*math.sin(i*.035)*abs(math.sin(i*.000052)**3*math.sin(i*.00018))) for i in range(480000)))
     with patch.object(ui.studio.Audition,'capture',return_value=fixture.tobytes()):
-        panel.test('record')
+        panel.rig_record.emit('clicked')
         for _ in range(100):
             tick(.08)
             if not panel.job:
                 break
     assert panel.fx_btn.get_sensitive() and panel.raw_btn.get_sensitive(), panel.lab_text.get_text()
+    cached = panel.processed
+    panel.controls['RigOn'].set_active(False)
+    panel.rig_move(panel.rig_pad.get_width()-12,12)
+    assert panel.config['RigOn'] and panel.config['RigDrive']==1 and panel.config['RigSpace']==1
+    assert panel.rig_b.get_sensitive() and panel.processed is cached
     panel.nav[1].set_active(True)
     assert 'ORIGINAL' in panel.before.get_text()
     with patch.object(ui.studio.Audition,'capture',side_effect=RuntimeError('Calibration interrupted')):

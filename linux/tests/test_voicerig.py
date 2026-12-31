@@ -114,3 +114,37 @@ class VoiceRigTests(unittest.TestCase):
                 parse_settings('{"drive":'+value+',"room":0,"radio":true,"react":false}')
         with self.assertRaises(ValueError):
             parse_settings('{"drive":0,"room":0,"radio":true,"react":false,"RigOn":true}')
+
+    def test_pad_during_playback_and_ab(self):
+        for ai,n in ((True,512),(False,480)):
+            pcm = (1500*np.sin(np.arange(n)*.11)).astype('<i2').tobytes()
+            dry = bytes(n*2)
+            job = studio.Audition('', 'processed', ai, dict(DEFAULTS), (dry*60,pcm*60),lambda *a:None)
+            stream = job.playback_blocks()
+            self.assertEqual(next(stream),pcm)
+            job.config = dict(DEFAULTS,RigOn=True,RigDrive=1.,RigSpace=0.)
+            next(stream)
+            driven = np.frombuffer(next(stream),'<i2').astype(float)
+            self.assertGreater(np.std(driven),1.6*np.std(np.frombuffer(pcm,'<i2')))
+            job.side = 'original'
+            self.assertEqual(next(stream),dry)
+            job.side = 'processed'
+            job.config = dict(DEFAULTS,RigOn=True,RigDrive=0.,RigSpace=1.)
+            next(stream)
+            self.assertNotEqual(next(stream),pcm)
+            job.config = dict(DEFAULTS)
+            self.assertEqual(next(stream),pcm)
+            job.stop()
+            with self.assertRaises(InterruptedError):
+                next(stream)
+
+    def test_loop_and_cache(self):
+        cfg = dict(DEFAULTS,ActivePreset=0)
+        self.assertEqual(studio.isolation_key(False,cfg),studio.isolation_key(False,dict(cfg,RigOn=True,RigDrive=.8)))
+        self.assertNotEqual(studio.isolation_key(False,cfg),studio.isolation_key(False,dict(cfg,ActivePreset=2)))
+        job = studio.Audition('', 'original', False,cfg,(bytes(960),bytes(960)),lambda *a:None)
+        job.loop = True
+        blocks = job.playback_blocks()
+        self.assertEqual(next(blocks),next(blocks))
+        job.loop = False
+        self.assertEqual(list(blocks),[])
