@@ -166,6 +166,11 @@ class Panel(Adw.ApplicationWindow):
                     continue
                 self.config[k] = x
         self.ai = bool(saved.get('ai',audio.ENGINE.is_file()))
+        self.saved_preset = saved.get('sound_profile')
+        self.rescan = False
+        self.stop_reason = ''
+        self.test_error = ''
+        self.take_peak = None
         if not self.ai or not audio.PROFILE.exists():
             self.config['UniversalVoiceMode'] = True
         self.selected = saved.get('source','') if isinstance(saved.get('source'),str) else ''
@@ -265,7 +270,7 @@ class Panel(Adw.ApplicationWindow):
         self.scroll.get_vadjustment().set_value(0)
         self.refresh()
         if index==1 and self.raw:
-            self.scope.show_take(self.raw,self.processed)
+            self.display_take()
         elif self.raw:
             self.scope.show_take(None,None)
             self.before.set_text('INPUT     —')
@@ -273,25 +278,32 @@ class Panel(Adw.ApplicationWindow):
 
     def dashboard(self):
         self.source = Gtk.DropDown(hexpand=True)
+        self.source.set_enable_search(True)
         self.source.connect('notify::selected',self.select_source)
         self.backend = choice(['Lightweight','AI · PipeDown'],int(self.ai),self.change_engine)
         self.mode = choice(['Any Voice','My Voice'],int(not self.config['UniversalVoiceMode']),self.change_mode)
         self.refresh_btn = btn('Refresh devices',self.scan,'flat','view-refresh-symbolic')
-        self.quick = choice(['Custom']+list(studio.PRESETS),0,self.apply_preset)
-        self.pages[0].append(card(label('Microphone','heading'),
+        preset_index = 0
+        if isinstance(self.saved_preset,str) and self.saved_preset in studio.PRESETS and not self.config['Adaptive']:
+            if all(self.config[k]==v for k,v in studio.preset(self.saved_preset).items()):
+                preset_index = list(studio.PRESETS).index(self.saved_preset)+1
+        self.quick = choice(['Custom']+list(studio.PRESETS),preset_index,self.apply_preset)
+        self.open_test = btn('Test microphone',lambda:self.nav[1].set_active(True))
+        self.pages[0].append(card(box(label('Microphone','heading'),self.open_test),
             box(self.source,self.refresh_btn),
             box(label('Processing'),self.backend,self.mode)))
         self.pages[0].append(card(line('Sound profile', self.quick),
             self.option('Noise reduction','ActivePreset',LEVELS),
             self.slider('Output gain','OutputGainDb',-10,15,.5,' dB'),
             self.flag('Adapt to steady room noise','Adaptive')))
-        self.pages[0].append(box(hint('Choose PipeDown_Microphone in your call app.'),
-            btn('Test my microphone',lambda:self.nav[1].set_active(True),'suggested-action')))
         self.pages[0].append(hint('Mute affects the virtual mic only. Other apps can still open your physical mic.'))
 
     def lab(self):
         page = self.pages[1]
-        self.lab_text = label('Record one take, then compare the original with different processing settings.')
+        self.lab_text = label('Record 10 seconds of speech, then compare the original and filtered sound.')
+        self.lab_device = hint('')
+        self.pick_device = btn('Change mic',lambda:self.nav[0].set_active(True),'flat')
+        page.append(box(self.lab_device,self.pick_device))
         self.progress = Gtk.ProgressBar()
         self.rec = btn('Record 10 seconds',lambda:self.test('record'),'suggested-action transport')
         self.stop_test = btn('Stop',self.cancel_test,'destructive-action')
@@ -307,7 +319,7 @@ class Panel(Adw.ApplicationWindow):
         page.append(card(box(label('Listening test','heading'),self.rec,self.stop_test),self.lab_text,self.progress,
                          box(self.raw_btn,self.fx_btn),box(hint('Headphones recommended. Audio stays in memory.'),self.redo,self.discard)))
         page.append(card(box(label('Room calibration','heading'),self.cal),self.advice,self.accept))
-        page.append(hint('Stop live processing first. Test mode uses the physical input directly, without echo cancellation or app rules.'))
+        page.append(hint('Recording uses your physical mic even when virtual output is muted. Echo cancellation and app rules are off during tests.'))
 
     def option(self,title,key,names):
         w = choice(names,self.config[key],lambda v:self.set_value(key,v))
@@ -450,6 +462,9 @@ class Panel(Adw.ApplicationWindow):
         idx = w.get_selected()
         if not self.syncing and idx<len(self.devices):
             self.selected = list(self.devices)[idx]
+            self.suggestion = None
+            self.advice.set_text('Calibrate this microphone for your room.')
+            self.clear_take()
             self.refresh()
             self.changed()
 
@@ -503,7 +518,8 @@ class Panel(Adw.ApplicationWindow):
         if self.raw and self.processed and self.render_config != (self.ai,self.config):
             self.processed = b''
             self.lab_text.set_text('Settings changed. Reprocess your original take to hear the difference.')
-            self.scope.show_take(self.raw,None)
+            if self.nav[1].get_active():
+                self.display_take()
             self.refresh()
         if self.writing:
             GLib.source_remove(self.writing)
@@ -514,7 +530,8 @@ class Panel(Adw.ApplicationWindow):
         try:
             temp = SETTINGS.with_suffix('.new')
             temp.write_text(json.dumps(dict(self.config,source=self.selected,ai=self.ai,
-                mute=self.muted,background=self.background,rules=self.rules)))
+                mute=self.muted,background=self.background,rules=self.rules,
+                sound_profile=(['Custom']+list(studio.PRESETS))[self.quick.get_selected()])))
             temp.replace(SETTINGS)
         except OSError as exc:
             self.notice.set_text(str(exc))
@@ -534,7 +551,11 @@ class Panel(Adw.ApplicationWindow):
         self.dynamics.set_visible(self.config['ManualDynamics'])
         self.eq.set_sensitive(self.config['TonePreset']==4)
         self.start.set_sensitive(not busy and (running or (valid and available)))
-        self.start.set_label('Stop' if running else 'Start')
+        self.start.set_label('Stop' if running else 'Start muted' if self.muted else 'Start')
+        self.lab_device.set_text(self.devices.get(self.selected,'No microphone selected'))
+        self.pick_device.set_sensitive(not locked)
+        self.open_test.set_sensitive(not busy)
+        self.open_test.set_label('Open Test Lab' if running else 'Test microphone')
         self.mute.set_label('Unmute' if self.muted else 'Mute')
         (self.mute.add_css_class if self.muted else self.mute.remove_css_class)('destructive-action')
         self.engine_name.set_text(('AI · PipeDown' if self.ai else 'SpeexDSP') +
@@ -562,18 +583,28 @@ class Panel(Adw.ApplicationWindow):
             msg = 'AI engine missing. Install the full package or select Lightweight.'
         elif not valid:
             msg = 'Saved microphone disconnected. Reconnect or choose another.' if self.selected else 'Connect a microphone to get started.'
+        elif running and self.session.halt.is_set():
+            msg = self.stop_reason or 'Stopping the virtual microphone…'
+        elif running and not ready:
+            msg = 'Starting the audio engine…'
+        elif running and self.muted:
+            msg = 'Virtual microphone muted. Choose Unmute to send audio to your call.'
         elif running and self.config['Echo']:
             msg = 'For echo cancellation, choose PipeDown_Speakers as the call output.'
         elif running:
             msg = 'Call input  ·  PipeDown_Microphone'
         elif busy:
             msg = 'Private test  ·  No virtual microphone output'
+        elif self.nav[1].get_active():
+            msg = 'Private test · Audio stays in memory. Use headphones for playback.'
+        elif self.muted:
+            msg = 'Start will create a muted microphone. Choose Unmute to start with sound.'
         elif not self.ai:
             msg = 'Lightweight processing  ·  Choose AI for Studio EQ and voice isolation.'
         else:
             msg = 'Ready  ·  Start to create your virtual microphone, or try Test Lab first.'
         if self.nav[1].get_active() and running:
-            msg = 'Stop live processing to start a private test.'
+            msg = 'Choose Stop above to end live audio before recording a private test.'
         self.notice.set_text(msg)
         status = ('Testing' if busy else 'Stopped' if not running else 'Stopping' if self.session.halt.is_set()
                   else 'Starting' if not ready else 'Enrolling' if self.recording else 'Muted' if self.muted else 'Live')
@@ -610,6 +641,7 @@ class Panel(Adw.ApplicationWindow):
             return
         self.clear_take()
         self.last_frame = 0
+        self.stop_reason = ''
         self.session = audio.Session(self.selected,self.ai,self.config.copy(),self.muted,
                                       lambda *a:GLib.idle_add(self.event,*a))
         self.session.start()
@@ -653,9 +685,10 @@ class Panel(Adw.ApplicationWindow):
             self.levels(-72,-72)
             self.scope.show_take(None,None)
             self.refresh()
-            if args[0]:
-                self.notice.set_text(args[0])
-                self.say(args[0])
+            error = args[0] or self.stop_reason
+            if error:
+                self.notice.set_text(error)
+                self.say(error)
             if self.closing:
                 self.quit_app()
             elif not self.get_visible():
@@ -688,19 +721,25 @@ class Panel(Adw.ApplicationWindow):
             return
         if self.job or self.session:
             return
+        self.test_error = ''
         if action in ('record','calibrate'):
-            self.clear_take()
+            if action=='record':
+                self.clear_take()
+            else:
+                self.scope.show_take(None,None)
+                self.advice.set_text('Follow the countdown above.')
             self.suggestion = None
             self.progress.set_fraction(0)
         self.job = studio.Audition(self.selected,action,self.ai,self.config.copy(),
             (self.raw,self.processed) if action in ('original','processed') else self.raw,lambda *a:GLib.idle_add(self.test_event,*a))
-        self.job_started = time.monotonic()
+        self.job_started = self.job_beat = time.monotonic()
         self.lab_text.set_text(dict(original='Playing A · Original',processed='Playing B · Processed',
             render='Processing your take…',record='Speak normally for ten seconds.',calibrate='Stay silent for five seconds.')[action])
         self.refresh()
         self.job.start()
 
     def test_event(self,kind,*args):
+        self.job_beat = time.monotonic()
         if kind=='playhead':
             self.progress.set_fraction(args[0])
             return
@@ -717,6 +756,9 @@ class Panel(Adw.ApplicationWindow):
             self.lab_text.set_text(f'{text}   ·   {max(0,math.ceil(remain-seconds))} s')
             return
         action,value,error = args
+        error = self.test_error or error
+        if action=='calibrate' and error:
+            self.advice.set_text('Calibration stopped. Your settings have not changed.')
         self.job = None
         if self.closing:
             self.quit_app()
@@ -726,12 +768,16 @@ class Panel(Adw.ApplicationWindow):
             self.lab_text.set_text(error)
         elif action=='record':
             self.raw = value
+            self.take_peak = audio.level(value)
             self.test('render')
             return
         elif action=='render':
             self.processed = value
             self.render_config = (self.ai,self.config.copy())
-            self.lab_text.set_text('Switch A and B while listening, or change settings and reprocess this take.')
+            peak = self.take_peak if self.take_peak is not None else audio.level(self.raw)
+            self.lab_text.set_text('Very quiet input. Check the selected mic and its input volume.' if peak < -45 else
+                                   'Input near clipping. Lower the microphone volume and record again.' if peak >= -1 else
+                                   'Press B to hear the filtered take. Switch to A at any time to compare.')
         elif action=='calibrate':
             self.suggestion,noise,peak,keys = value
             self.advice.set_text(f"Room {noise:.0f} dBFS   ·   Clicks {keys:.0f} dBFS   ·   Speech peak {peak:.0f} dBFS\n"
@@ -740,11 +786,15 @@ class Panel(Adw.ApplicationWindow):
             self.lab_text.set_text('Calibration complete. Review the suggestion below.')
         else:
             self.lab_text.set_text('Playback finished.')
-        self.scope.show_take(self.raw,self.processed)
-        if self.raw:
-            self.before.set_text(f'ORIGINAL   {audio.level(self.raw):.0f} dBFS')
-            self.after.set_text(f'PROCESSED   {audio.level(self.processed):.0f} dBFS' if self.processed else 'PROCESSED   —')
+        self.display_take()
         self.refresh()
+
+    def display_take(self):
+        self.scope.show_take(self.raw,self.processed)
+        for widget,name,data in ((self.before,'ORIGINAL',self.raw),(self.after,'PROCESSED',self.processed)):
+            peak = audio.level(data) if data else -72
+            widget.set_text(f'{name}   {peak:.0f} dBFS' if data else name+'   —')
+            (widget.add_css_class if peak>=-1 else widget.remove_css_class)('hot')
 
     def apply_calibration(self):
         if self.suggestion:
@@ -759,6 +809,7 @@ class Panel(Adw.ApplicationWindow):
             self.job.stop()
 
     def clear_take(self):
+        self.take_peak = None
         self.raw = self.processed = b''
         self.progress.set_fraction(0)
         self.lab_text.set_text('Record a new take to compare your settings.')
@@ -806,7 +857,10 @@ class Panel(Adw.ApplicationWindow):
             self.subscriber = None
 
     def scan(self):
-        if self.scanning or self.closed:
+        if self.closed:
+            return
+        if self.scanning:
+            self.rescan = True
             return
         self.scanning = True
         self.last_poll = time.monotonic()
@@ -823,10 +877,13 @@ class Panel(Adw.ApplicationWindow):
         self.scanning = False
         if self.closed:
             return
+        if self.rescan:
+            self.rescan = False
+            self.scan()
         self.system.set_text(server)
         if not SETTINGS.exists() and not self.devices and not self.session and server=='PipeWire':
             self.transport.set_selected(1)
-        if self.devices!=devices:
+        if list(self.devices.items())!=list(devices.items()):
             self.devices = devices
             self.syncing = True
             self.source.set_model(Gtk.StringList.new([str(n)[:46] for n in devices.values()]))
@@ -837,8 +894,10 @@ class Panel(Adw.ApplicationWindow):
             self.refresh()
         if self.selected not in devices:
             if self.session:
+                self.stop_reason = 'Microphone disconnected. Reconnect it or choose another input.'
                 self.session.stop()
             if self.job and self.job.action in ('record','calibrate'):
+                self.test_error = 'Microphone disconnected. Check the selected input.'
                 self.cancel_test()
         if error:
             self.notice.set_text(error)
@@ -871,11 +930,15 @@ class Panel(Adw.ApplicationWindow):
 
     def watch(self):
         now = time.monotonic()
-        if self.job and now-self.job_started>50:
-            self.cancel_test()
+        if self.job and not self.job.halt.is_set():
+            streaming = self.job.action != 'render'
+            if now-self.job_started>50 or (streaming and now-self.job_beat>8):
+                self.test_error = 'Audio stalled. Check the sound device and try again.'
+                self.cancel_test()
         if self.session and not self.session.halt.is_set():
             if now-self.session.beat > (7 if self.session.ready else 45):
-                self.notice.set_text('Audio stalled. Check the device and restart.')
+                self.stop_reason = 'Audio stalled. Check the device and restart.'
+                self.notice.set_text(self.stop_reason)
                 self.session.stop()
             elif self.app_query is None and now-self.last_apps>=2 and (self.rules or self.nav[4].get_active()):
                 self.last_apps = now

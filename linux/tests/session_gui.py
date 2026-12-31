@@ -99,6 +99,12 @@ with ExitStack() as stack:
     click(panel.stop_test)
     wait(lambda:panel.job is None)
     assert panel.rec.get_sensitive()
+    # Exercise the real ten-second capture and automatic render on a silent sink.
+    click(panel.rec)
+    wait(lambda:panel.job is None,30)
+    assert len(panel.raw)==960000 and panel.processed, panel.lab_text.get_text()
+    assert 'quiet' in panel.lab_text.get_text(),panel.lab_text.get_text()
+    print('PASS: full recording, automatic processing and quiet input guidance',flush=True)
     panel.raw = array('h',(int(12000*math.sin(i*.041)) for i in range(144000))).tobytes()
     panel.test('render')
     wait(lambda:panel.job is None,15)
