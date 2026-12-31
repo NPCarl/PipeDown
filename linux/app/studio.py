@@ -168,7 +168,7 @@ class Audition(threading.Thread):
                 wet = rack.process(isolated[pos:pos+size].ljust(size,bytes(1)),self.config)
                 yield original[pos:pos+size].ljust(size,bytes(1)) if self.side=='original' else wet
             if self.side != 'original' and self.config.get('RigOn'):
-                for _ in range(36):
+                for _ in range(rack.tail_blocks):
                     if self.halt.is_set():
                         raise InterruptedError
                     yield rack.process(bytes(size),self.config)

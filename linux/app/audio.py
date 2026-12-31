@@ -377,6 +377,7 @@ class Session(threading.Thread):
         self._privacy = (0, bool(muted))
         self.applied = 0
         self.reset_capture = None
+        self.bus = None
         self.actions = queue.SimpleQueue()
         self.halt = threading.Event()
         self.children = []
@@ -426,6 +427,8 @@ class Session(threading.Thread):
         error = ''
         try:
             with ExitStack() as stack:
+                if self.bus:
+                    stack.callback(self.bus.close)
                 stack.callback(lambda: [terminate(p) for p in reversed(self.children)])
                 def fresh():
                     return Neural(self.launch) if self.ai else Light()
@@ -454,6 +457,8 @@ class Session(threading.Thread):
                     version, muted = self._privacy
                     if version != epoch:
                         rack.reset()
+                        if self.bus:
+                            self.bus.reset()
                         pending.clear()
                         if drain is not None:
                             with suppress(BlockingIOError):
@@ -509,14 +514,20 @@ class Session(threading.Thread):
                         block = bytes(size)
                         action = ''
                     config = adaptive.apply(block, self.config)
+                    if self.bus and self.bus.voice and self.bus.voice.ready:
+                        config = dict(config,BypassLevelerForVc=True)
                     out = bytes(size) if muted or replacing else engine.process(block, config, action)
                     if version != self._privacy[0] or self.halt.is_set():
                         continue
                     # Enforce enrollment silence at the transport boundary too.
                     if muted or replacing or action in ('target','blocked','cancel') or engine.info['progress']:
                         rack.reset()
+                        if self.bus and not self.bus.suspended:
+                            self.bus.reset()
                         out = bytes(size)
                     else:
+                        if self.bus:
+                            out, config = self.bus.route(out, config, rack)
                         out = rack.process(out, config)
                     duration = (time.monotonic()-start)*1000
                     # Nonblocking writes may refuse whole blocks. Preserve short

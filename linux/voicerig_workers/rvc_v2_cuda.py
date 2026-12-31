@@ -46,6 +46,8 @@ import numpy as np
 # Import phase-preserving resamplers from app/voicerig
 import sys
 _APP_DIR = Path(__file__).resolve().parents[1] / 'app'
+if not (_APP_DIR / "voicerig").is_dir():
+    _APP_DIR = _APP_DIR.parent
 if str(_APP_DIR) not in sys.path:
     sys.path.insert(0, str(_APP_DIR))
 
@@ -356,11 +358,17 @@ class RvcV2CudaPipeline:
 
     def __init__(self, cfg: RvcV2Config):
         cfg.validate()
+        if cfg.device_id != 0 or not (20 <= cfg.block_ms <= 240 and cfg.block_ms % 10 == 0
+                and 100 <= cfg.left_context_ms <= 2000 and 0 <= cfg.right_lookahead_ms <= 500
+                and 0 <= cfg.crossfade_ms <= cfg.block_ms):
+            raise CudaWorkerError(ErrorCode.MODEL_INVALID,'Unsupported device or streaming geometry')
         self.cfg = cfg
         self.device_info = probe_cuda_device(cfg.device_id, require_bf16=(cfg.precision.lower() == 'bf16'))
 
         import onnxruntime as ort
 
+        if hasattr(ort,'preload_dlls'):
+            ort.preload_dlls(directory='')
         cuda_opts = {
             'device_id': int(cfg.device_id),
             'arena_extend_strategy': 'kSameAsRequested',
@@ -369,6 +377,7 @@ class RvcV2CudaPipeline:
         }
         sess_opts = ort.SessionOptions()
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        sess_opts.add_session_config_entry('session.disable_cpu_ep_fallback','1')
         providers = [('CUDAExecutionProvider', cuda_opts)]
 
         self._cv_sess = ort.InferenceSession(cfg.contentvec_onnx, sess_options=sess_opts, providers=providers)
@@ -377,6 +386,7 @@ class RvcV2CudaPipeline:
 
         # Verify CUDAExecutionProvider actually bound (no silent CPU fallback)
         for name, sess in (('contentvec', self._cv_sess), ('rmvpe', self._rmvpe_sess), ('rvc_v2', self._rvc_sess)):
+            sess.disable_fallback()
             if 'CUDAExecutionProvider' not in sess.get_providers():
                 raise CudaWorkerError(
                     ErrorCode.CUDA_UNAVAILABLE,
@@ -393,8 +403,15 @@ class RvcV2CudaPipeline:
                 f'RVC v2 ONNX missing required inputs {sorted(missing)} (found {sorted(self._rvc_inputs)}).',
             )
 
+        for name in ('phone','rnd'):
+            if self._rvc_inputs[name].type != 'tensor(float16)':
+                raise CudaWorkerError(ErrorCode.MODEL_INVALID, f'Expected FP16 RVC {name} tensor')
         self._cv_in = self._cv_sess.get_inputs()[0]
         self._rmvpe_in = self._rmvpe_sess.get_inputs()[0]
+
+        for inp in (self._cv_in, self._rmvpe_in, self._rvc_inputs['pitchf']):
+            if inp.type not in ('tensor(float)','tensor(float16)'):
+                raise CudaWorkerError(ErrorCode.MODEL_INVALID,f'Invalid feature input {inp.type}')
 
         # Optional FAISS index
         self._faiss_index = None
@@ -402,8 +419,10 @@ class RvcV2CudaPipeline:
             try:
                 import faiss
                 self._faiss_index = faiss.read_index(cfg.faiss_index)
-            except Exception:
-                self._faiss_index = None
+            except Exception as exc:
+                raise CudaWorkerError(ErrorCode.MODEL_INVALID,f'Cannot load FAISS index: {exc}') from exc
+        elif cfg.faiss_index:
+            raise CudaWorkerError(ErrorCode.MODEL_MISSING,'Requested FAISS index is missing')
 
         # Signal processing state
         self._resamp_in = StatefulResampler48To16()
@@ -420,7 +439,7 @@ class RvcV2CudaPipeline:
         self._rng = np.random.default_rng(2026)
 
         self._ring_16k = np.zeros(self._window_16k, dtype=np.float32)
-        self._accum_16k = 0
+        self._dry_context = np.zeros(self._window_16k*3,dtype=np.float32)
         self._sola_tail = np.zeros(self._fade_48k, dtype=np.float32)
         self._out_fifo = np.empty(0, dtype=np.float32)
 
@@ -441,9 +460,14 @@ class RvcV2CudaPipeline:
         self._resamp_in.reset()
         self._resamp_out.reset()
         self._ring_16k.fill(0.0)
-        self._accum_16k = 0
+        self._pending = np.empty(0,dtype=np.float32)
+        self._dry_context.fill(0.0)
+        self._mix_context = np.ones_like(self._dry_context)
+        self._pending_mix = np.empty(0,dtype=np.float32)
+        self._last_mix = 1.0
         self._sola_tail.fill(0.0)
-        self._out_fifo = np.empty(0, dtype=np.float32)
+        # One full inference block guarantees phase-independent startup for 512 sample hops.
+        self._out_fifo = np.zeros(self._block_48k,dtype=np.float32)
 
     def latency_budget_ms(self) -> dict[str, float]:
         resamp_ms = self._resamp_in.group_delay_ms + self._resamp_out.group_delay_ms
@@ -511,11 +535,13 @@ class RvcV2CudaPipeline:
             'phone': phone.astype(phone_dtype, copy=False),
             'phone_lengths': np.array([t_frames], dtype=np.int64),
             'pitch': pitch.astype(np.int64, copy=False),
-            'pitchf': pitchf_arr.astype(np.float32, copy=False),
+            'pitchf': pitchf_arr.astype(_ort_dtype(self._rvc_inputs['pitchf'].type), copy=False),
             'ds': np.array([int(self.cfg.speaker_id)], dtype=np.int64),
             'rnd': rnd,
         }
         audio_out = np.asarray(self._rvc_sess.run(None, feed)[0], dtype=np.float32).reshape(-1)
+        # These windows overlap. Never seed the beginning with the end of the previous window.
+        self._resamp_out.reset()
         return self._resamp_out.process(audio_out)
 
     def process_hop_48k(
@@ -525,6 +551,7 @@ class RvcV2CudaPipeline:
         pitch_semitones: float = 0.0,
         index_rate: float = 0.0,
         protect: float = 0.33,
+        mix: float = 1.0,
     ) -> tuple[np.ndarray, float]:
         """Process one 48 kHz mono float32 hop (480 or 512 samples). Returns (hop_out, infer_ms)."""
         if hop_48k.size != self.cfg.frame_samples_48k:
@@ -533,41 +560,50 @@ class RvcV2CudaPipeline:
                 f'Expected {self.cfg.frame_samples_48k} samples, got {hop_48k.size}.',
             )
         t0 = time.perf_counter()
-        decimated = self._resamp_in.process(hop_48k)
-        n_new = decimated.size
-        if n_new > 0:
-            self._ring_16k = np.roll(self._ring_16k, -n_new)
-            self._ring_16k[-n_new:] = decimated
-            self._accum_16k += n_new
-
+        if not (0 <= mix <= 1 and -12 <= pitch_semitones <= 12 and np.isfinite(hop_48k).all()):
+            raise CudaWorkerError(ErrorCode.MODEL_INVALID, 'Invalid mix, pitch or PCM')
+        # Accumulate exactly one block at 48 kHz. Shifting the model window by
+        # every hop before slicing would jitter by 256 samples every other
+        # inference for 512-sample hops with an 80 ms block.
+        self._pending = np.concatenate((self._pending,hop_48k))
+        # Keep expressive controls aligned with their input, including short
+        # unvoiced segments which can be shorter than a synthesis block.
+        curve = np.linspace(self._last_mix,mix,hop_48k.size,dtype=np.float32)
+        self._pending_mix = np.concatenate((self._pending_mix,curve))
+        self._last_mix = mix
         infer_ms = 0.0
-        if self._accum_16k >= self._block_16k:
-            self._accum_16k -= self._block_16k
-            full_48k = self._infer_window_16k(
-                self._ring_16k,
-                pitch_semitones=pitch_semitones,
-                index_rate=index_rate,
-                protect=protect,
-            )
-            # Slice the active block (excluding left context and right lookahead)
-            right_48k = int(round(self.cfg.right_lookahead_ms * RATE_48K / 1000.0))
-            end_idx = max(self._block_48k + self._fade_48k, full_48k.size - right_48k)
-            start_idx = max(0, end_idx - (self._block_48k + self._fade_48k + 192))
-            chunk = full_48k[start_idx:end_idx]
-            blended = sola_crossfade(self._sola_tail, chunk, self._fade_48k)
-            emit = blended[: self._block_48k]
-            if blended.size >= self._block_48k + self._fade_48k:
-                self._sola_tail = blended[self._block_48k : self._block_48k + self._fade_48k].copy()
-            elif emit.size >= self._fade_48k:
-                self._sola_tail = emit[-self._fade_48k :].copy()
-            self._out_fifo = np.concatenate((self._out_fifo, emit))
-            infer_ms = (time.perf_counter() - t0) * 1000.0
-
+        if self._pending.size >= self._block_48k:
+            block = self._pending[:self._block_48k]
+            self._pending = self._pending[self._block_48k:]
+            self._dry_context[:-self._block_48k] = self._dry_context[self._block_48k:]
+            self._dry_context[-self._block_48k:] = block
+            self._mix_context[:-self._block_48k] = self._mix_context[self._block_48k:]
+            self._mix_context[-self._block_48k:] = self._pending_mix[:self._block_48k]
+            self._pending_mix = self._pending_mix[self._block_48k:]
+            self._ring_16k[:-self._block_16k] = self._ring_16k[self._block_16k:]
+            self._ring_16k[-self._block_16k:] = self._resamp_in.process(block)
+            full = self._infer_window_16k(self._ring_16k,pitch_semitones=pitch_semitones,
+                                          index_rate=index_rate,protect=protect)
+            end = full.size - self._right_16k*3
+            start = end - self._block_48k - self._fade_48k - 192
+            if start < 0 or not np.isfinite(full).all():
+                raise CudaWorkerError(ErrorCode.INFERENCE_FAILED,'Invalid synthesis window')
+            chunk = full[start:end]
+            blended = sola_crossfade(self._sola_tail,chunk,self._fade_48k)
+            emitted = blended[:self._block_48k]
+            self._sola_tail = blended[self._block_48k:self._block_48k+self._fade_48k].copy()
+            if np.any(self._mix_context < 1.0):
+                # Explicit blend only after successful inference. Align the dry
+                # channel to the same SOLA offset and source sample interval.
+                aligned = start + chunk.size - blended.size - self._resamp_in.group_delay_samples_48k
+                dry = self._dry_context[aligned:aligned+self._block_48k]
+                if dry.size != emitted.size:
+                    raise CudaWorkerError(ErrorCode.INFERENCE_FAILED,'Dry alignment outside context')
+                amount = self._mix_context[aligned:aligned+self._block_48k]
+                emitted = amount*emitted + (1.0-amount)*dry
+            self._out_fifo = np.concatenate((self._out_fifo,emitted))
+            infer_ms = (time.perf_counter()-t0)*1000
         n = self.cfg.frame_samples_48k
-        if self._out_fifo.size >= n:
-            out = self._out_fifo[:n]
-            self._out_fifo = self._out_fifo[n:]
-        else:
-            # During initial lookahead/block fill, output exact silence (never dry voice!)
-            out = np.zeros(n, dtype=np.float32)
-        return np.clip(out, -1.0, 1.0), infer_ms
+        out = self._out_fifo[:n]
+        self._out_fifo = self._out_fifo[n:]
+        return np.clip(out,-1.,1.), infer_ms

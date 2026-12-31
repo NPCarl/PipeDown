@@ -62,6 +62,7 @@ class _OutItem:
     pitch_semitones: float
     index_rate: float
     protect: float
+    mix: float
     sent_mono: float
 
 
@@ -148,6 +149,7 @@ class AsyncVcBridge:
         with self._lock:
             self._model_config = dict(model_config)
             self._pending_model_load = dict(model_config)
+            self._stats.state = WorkerState.LOADING
             self._invalidate_locked(reason='profile_change')
         self._wake.set()
 
@@ -190,6 +192,7 @@ class AsyncVcBridge:
         pitch_semitones: float = 0.0,
         index_rate: float = 0.0,
         protect: float = 0.33,
+        mix: float = 1.0,
         muted: bool = False,
         enrolling: bool = False,
         profile_id: str = '',
@@ -242,19 +245,7 @@ class AsyncVcBridge:
                     )
                     self._stats.stall_count += 1
                     self._invalidate_locked(reason='stall_recovery')
-                    # Close socket outside/via helper to unblock reader thread
-                    sock_to_abort = self._sock
-                    self._sock = None
-                    if sock_to_abort is not None:
-                        try:
-                            sock_to_abort.shutdown(socket.SHUT_RDWR)
-                        except OSError:
-                            pass
-                        try:
-                            sock_to_abort.close()
-                        except OSError:
-                            pass
-
+                    # Reader is already bounded by its socket timeout.
             state = self._stats.state
 
             # 4. If worker is not READY, fail closed immediately in replace mode
@@ -281,6 +272,7 @@ class AsyncVcBridge:
                     pitch_semitones=float(pitch_semitones),
                     index_rate=float(index_rate),
                     protect=float(protect),
+                    mix=float(mix),
                     sent_mono=now,
                 )
             )
@@ -310,7 +302,8 @@ class AsyncVcBridge:
             if valid_out is not None:
                 self._last_emitted_seq = valid_out.seq_id
                 self._stats.completed_blocks += 1
-                self._stats.last_infer_ms = valid_out.infer_ms
+                if valid_out.infer_ms > 0:
+                    self._stats.last_infer_ms = valid_out.infer_ms
                 self._stats.last_rtt_ms = (valid_out.recv_mono - valid_out.sent_mono) * 1000.0
                 self._stats.vram_used_mb = valid_out.vram_used_mb
                 return valid_out.pcm
@@ -328,8 +321,12 @@ class AsyncVcBridge:
         with self._lock:
             s = self._sock
             self._sock = None
-            self._inflight_sent.clear()
+            self._invalidate_locked('disconnect')
         if s is not None:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             try:
                 s.close()
             except OSError:
@@ -366,10 +363,13 @@ class AsyncVcBridge:
                 raise ProtocolError(ErrorCode.PROTOCOL_ERROR, f'Expected CAPABILITIES, got {cap.msg_type}')
 
             with self._lock:
+                if self._stop.is_set():
+                    s.close()
+                    return False
                 self._capabilities = dict(cap.meta)
                 self._sock = s
                 worker_state = WorkerState(cap.meta.get('state', WorkerState.UNINITIALIZED.value))
-                self._stats.state = worker_state
+                self._stats.state = WorkerState.LOADING if self._model_config and worker_state == WorkerState.READY else worker_state
                 if worker_state in (WorkerState.UNSUPPORTED_GPU, WorkerState.FAILED):
                     self._stats.last_error = ErrorCode(cap.meta.get('error_code', ErrorCode.UNSUPPORTED_GPU.value))
                     self._stats.last_error_detail = str(cap.meta.get('error_detail', 'GPU unsupported'))
@@ -381,11 +381,11 @@ class AsyncVcBridge:
             # If a model config was pre-configured, load it now
             with self._lock:
                 load_cfg = self._pending_model_load or (
-                    dict(self._model_config) if self._model_config and self._stats.state == WorkerState.UNINITIALIZED else None
+                    dict(self._model_config) if self._model_config else None
                 )
                 self._pending_model_load = None
 
-            if load_cfg is not None and self._stats.state not in (WorkerState.UNSUPPORTED_GPU, WorkerState.FAILED):
+            if load_cfg is not None and self._stats.state != WorkerState.UNSUPPORTED_GPU:
                 self._send_load_model(s, load_cfg)
             return True
         except (OSError, ProtocolError, ValueError) as exc:
@@ -394,6 +394,8 @@ class AsyncVcBridge:
             except OSError:
                 pass
             with self._lock:
+                if self._sock is s:
+                    self._sock = None
                 self._stats.state = WorkerState.DISCONNECTED
                 self._stats.disconnect_count += 1
                 self._stats.last_error = exc.code if isinstance(exc, ProtocolError) else ErrorCode.DISCONNECTED
@@ -404,11 +406,13 @@ class AsyncVcBridge:
         with self._lock:
             self._stats.state = WorkerState.LOADING
         prev_timeout = s.gettimeout()
-        s.settimeout(max(5.0, self.stall_timeout_s * 4.0))
+        s.settimeout(max(60.0, self.stall_timeout_s * 4.0))
         try:
             send_frame(s, MsgType.LOAD_MODEL, cfg)
             reply = recv_frame(s)
             if reply.msg_type == MsgType.READY:
+                if int(reply.meta.get('frame_samples',0)) != self.frame_samples or reply.meta.get('backend') != cfg.get('backend'):
+                    raise ProtocolError(ErrorCode.PROTOCOL_ERROR, 'Model or frame size mismatch')
                 with self._lock:
                     self._stats.state = WorkerState.READY
                     self._stats.last_error = ErrorCode.OK
@@ -508,6 +512,7 @@ class AsyncVcBridge:
                         'pitch_semitones': out_item.pitch_semitones,
                         'index_rate': out_item.index_rate,
                         'protect': out_item.protect,
+                        'mix': out_item.mix,
                     },
                     pcm=out_item.pcm,
                 )
@@ -535,7 +540,7 @@ class AsyncVcBridge:
                             f'Reply sample mismatch: meta={rep_samples}, bytes={len(reply.pcm)}'
                         )
                         continue
-                    if rep_gen != self._generation_id:
+                    if rep_gen != self._generation_id or rep_gen != out_item.generation_id or rep_seq != out_item.seq_id:
                         self._stats.obsolete_gen_drops += 1
                         continue
                     if len(self._inbound) >= self.max_inbound:
@@ -561,9 +566,8 @@ class AsyncVcBridge:
                     )
                     self._stats.stall_count += 1
                 self._next_reconnect_mono = time.monotonic() + self.connect_retry_s
-                self._next_reconnect_mono = time.monotonic() + self.connect_retry_s
                 self._close_socket()
-            except (ConnectionResetError, BrokenPipeError, OSError, ProtocolError) as exc:
+            except (OSError, ProtocolError, ValueError, TypeError) as exc:
                 with self._lock:
                     if self._stats.state != WorkerState.STALLED:
                         self._stats.state = WorkerState.DISCONNECTED

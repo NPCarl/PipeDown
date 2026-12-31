@@ -6,8 +6,10 @@ trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir"/{DEBIAN,usr/bin,usr/lib/pipedown,usr/share/{applications,doc/pipedown}}
 cp -r ../Dsp app/{*.cs,*.csproj,*.py,*.css,*.svg,build-ai} "$dir/usr/lib/pipedown/"
 mkdir -p "$dir/usr/lib/pipedown/voicerig"
-cp app/voicerig/{__init__,rack,profiles,designer}.py "$dir/usr/lib/pipedown/voicerig/"
+cp app/voicerig/{__init__,rack,profiles,designer,take,live,speech,conversion,vc_bridge,vc_protocol,resampler,stt_bridge}.py "$dir/usr/lib/pipedown/voicerig/"
 rm -f "$dir/usr/lib/pipedown/voicerig_ui.py"
+mkdir -p "$dir/usr/lib/pipedown/voicerig_workers"
+cp voicerig_workers/stt_worker_cpu.py "$dir/usr/lib/pipedown/voicerig_workers/"
 bash build-native.sh
 install -m755 app/pipedown-pw "$dir/usr/lib/pipedown/"
 if [[ -n ${PIPEDOWN_AI:-} ]]; then

@@ -42,4 +42,26 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install numpy scipy onnxruntime
-      - run: python -m unittest discover -s linux/tests -p rvc_bridge_checks.py -v
+      - run: python -m unittest discover -s linux/tests -p 'rvc_*checks.py' -v
+  english-stt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy==2.3.5 scipy==1.16.3 sherpa-onnx==1.12.40
+      - name: Test transport, local model and streaming captions
+        working-directory: linux
+        run: |
+          python -m unittest discover -s tests/stt -p test_stt_worker.py -v
+          name=sherpa-onnx-streaming-zipformer-en-2023-06-26
+          curl -fsSL --retry 3 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$name.tar.bz2" -o english.tar.bz2
+          echo '639e25b578e9e997131402199419c13a941f8e4e198e2da1ce57dbf5cf401282  english.tar.bz2' | sha256sum -c -
+          tar xjf english.tar.bz2
+          export VOICERIG_STT_MODEL_DIR="$PWD/$name"
+          python -m unittest discover -s tests/stt -p test_stt_real_sherpa.py -v
+          python voicerig_workers/stt_wav_harness.py --wav "$name/test_wavs/0.wav" --model-dir "$name" --trailing-silence-s 2 --reference-text "$(head -1 "$name/test_wavs/trans.txt" | cut -d ' ' -f 2-)"

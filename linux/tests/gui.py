@@ -72,6 +72,18 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(ui.Panel,'scan'), patch.
     assert panel.fx_btn.get_sensitive() and panel.raw_btn.get_sensitive(), panel.lab_text.get_text()
     cached = panel.processed
     panel.controls['RigOn'].set_active(False)
+    panel.rig_tools.set_visible_child_name("fx")
+    panel.controls["RigActor"].set_active(True)
+    panel.controls["RigBed"].set_selected(1)
+    assert panel.config["RigBed"]==1
+    panel.rig_tools.set_visible_child_name("voices")
+    panel.mode_rig.set_selected(1)
+    panel.morph.set_active(True)
+    panel.rig_move(12,12)
+    assert panel.config["RigMix"]==0 and panel.config["RigPitch"]==12
+    panel.mode_rig.set_selected(0)
+    panel.rig_tools.set_visible_child_name("play")
+    tick(.3)
     panel.rig_move(panel.rig_pad.get_width()-12,12)
     assert panel.config['RigOn'] and panel.config['RigDrive']==1 and panel.config['RigSpace']==1
     assert panel.rig_b.get_sensitive() and panel.processed is cached

@@ -17,10 +17,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-os.environ.setdefault('CUDA_VISIBLE_DEVICES', '0')
+os.environ['CUDA_VISIBLE_DEVICES'] = '0'
 import numpy as np
 
 _APP_DIR = Path(__file__).resolve().parents[1] / 'app'
+if not (_APP_DIR / "voicerig").is_dir():
+    _APP_DIR = _APP_DIR.parent
 if str(_APP_DIR) not in sys.path:
     sys.path.insert(0, str(_APP_DIR))
 _WORKER_DIR = Path(__file__).resolve().parent
@@ -48,7 +50,7 @@ from rvc_v2_cuda import (  # noqa: E402
     query_nvidia_smi,
 )
 
-RUNTIME_DIR = Path(os.getenv('XDG_RUNTIME_DIR') or '/tmp') / 'pipedown-voicerig'
+RUNTIME_DIR = Path(os.getenv('XDG_RUNTIME_DIR') or f'/tmp/pipedown-uid-{os.getuid()}') / 'pipedown-voicerig'
 DEFAULT_SOCK_PATH = RUNTIME_DIR / 'vc_cuda.sock'
 
 
@@ -63,6 +65,7 @@ class VcWorkerServer:
         self.device_info: CudaDeviceInfo | None = None
         self.pipeline: RvcV2CudaPipeline | None = None
         self.generation_id = 0
+        self.last_seq = 0
 
         try:
             self.device_info = probe_cuda_device(self.device_id)
@@ -108,6 +111,7 @@ class VcWorkerServer:
 
         if frame.msg_type == MsgType.RESET:
             self.generation_id = int(frame.meta.get('generation_id', self.generation_id + 1))
+            self.last_seq = 0
             if self.pipeline is not None:
                 self.pipeline.reset()
             return MsgType.RESET_ACK, {
@@ -130,6 +134,8 @@ class VcWorkerServer:
 
     def _handle_load_model(self, meta: dict[str, Any]) -> tuple[MsgType, dict[str, Any], bytes]:
         self.state = WorkerState.LOADING
+        self.pipeline = None
+        self.last_seq = 0
         try:
             cfg = RvcV2Config(
                 backend=str(meta.get('backend', 'rvc_v2_onnx_fp16')),
@@ -213,10 +219,13 @@ class VcWorkerServer:
                 'detail': f'Expected {expected_bytes} PCM bytes ({pcm_format}), got {len(frame.pcm)}',
             }, b''
 
-        if gen_id != self.generation_id:
+        if gen_id < self.generation_id or seq_id <= 0:
+            return MsgType.ERROR, {'code':ErrorCode.PROTOCOL_ERROR.value, 'detail':'Obsolete audio generation or sequence'}, b''
+        if gen_id != self.generation_id or seq_id != self.last_seq + 1:
             self.generation_id = gen_id
             self.pipeline.reset()
 
+        self.last_seq = seq_id
         if pcm_format == 's16le':
             hop_f32 = np.frombuffer(frame.pcm, dtype='<i2').astype(np.float32) / 32768.0
         else:
@@ -228,13 +237,14 @@ class VcWorkerServer:
                 pitch_semitones=float(frame.meta.get('pitch_semitones', 0.0)),
                 index_rate=float(frame.meta.get('index_rate', 0.0)),
                 protect=float(frame.meta.get('protect', 0.33)),
+                mix=float(frame.meta.get('mix', 1.0)),
             )
             if pcm_format == 's16le':
                 out_bytes = np.clip(np.rint(out_f32 * 32768.0), -32768, 32767).astype('<i2').tobytes()
             else:
                 out_bytes = out_f32.astype('<f4').tobytes()
-            smi = query_nvidia_smi(self.device_id)
-            vram_used = smi[3] if smi else 0.0
+            # Never launch nvidia-smi in the real-time worker loop.
+            vram_used = self.pipeline.device_info.vram_used_mb
             return MsgType.AUDIO_OUT, {
                 'generation_id': gen_id,
                 'seq_id': seq_id,
@@ -265,9 +275,12 @@ class VcWorkerServer:
 
 
 def serve_forever(sock_path: Path, device_id: int = 0) -> int:
-    sock_path.parent.mkdir(parents=True, exist_ok=True)
-    if sock_path.exists():
-        sock_path.unlink()
+    sock_path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    directory = sock_path.parent
+    if directory.is_symlink() or directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
+        raise PermissionError('Use a private socket directory owned by this user')
+    if sock_path.exists() or sock_path.is_symlink():
+        raise FileExistsError(f'RVC socket already exists: {sock_path}')
 
     server = VcWorkerServer(device_id=device_id)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -281,12 +294,15 @@ def serve_forever(sock_path: Path, device_id: int = 0) -> int:
     )
 
     stop = False
+    conn = None
 
     def _sig(*_):
         nonlocal stop
         stop = True
         try:
             srv.close()
+            if conn is not None:
+                conn.close()
         except OSError:
             pass
 
@@ -298,6 +314,12 @@ def serve_forever(sock_path: Path, device_id: int = 0) -> int:
             conn, _ = srv.accept()
         except OSError:
             break
+        # A client must never inherit another session's queued speech.
+        server.generation_id = 0
+        server.last_seq = 0
+        server.pipeline = None
+        if server.device_info is not None:
+            server.state = WorkerState.UNINITIALIZED
         with conn:
             while not stop:
                 try:
@@ -314,8 +336,9 @@ def serve_forever(sock_path: Path, device_id: int = 0) -> int:
                     except OSError:
                         pass
                     break
-                except (ConnectionResetError, BrokenPipeError, OSError):
+                except (OSError, ValueError, TypeError, OverflowError):
                     break
+        server.pipeline = None
 
     if sock_path.exists():
         sock_path.unlink()
@@ -327,6 +350,8 @@ def main() -> int:
     ap.add_argument('--socket', type=Path, default=DEFAULT_SOCK_PATH, help='Unix domain socket path')
     ap.add_argument('--device', type=int, default=0, help='CUDA device index (default: 0)')
     args = ap.parse_args()
+    if args.device != 0:
+        ap.error('This worker requires CUDA device 0')
     return serve_forever(args.socket, device_id=args.device)
 
 

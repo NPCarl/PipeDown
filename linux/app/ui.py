@@ -169,7 +169,7 @@ class Panel(Adw.ApplicationWindow):
                 self.config[k] = x
         for key,default in voicerig.DEFAULTS.items():
             value = saved.get(key)
-            valid = type(value) is type(default) and 0 <= value <= 1
+            valid = type(value) is type(default) and 0 <= value <= (3 if key=='RigBed' else 1)
             self.config[key] = value if valid else default
         self.ai = bool(saved.get('ai',audio.ENGINE.is_file()))
         self.saved_preset = saved.get('sound_profile')
@@ -386,7 +386,14 @@ class Panel(Adw.ApplicationWindow):
             self.job.loop = enabled
 
     def voice_rig(self):
-        page = self.pages[6]
+        root = self.pages[6]
+        tools = Gtk.Stack(hexpand=True,vhomogeneous=False)
+        root.append(Gtk.StackSwitcher(stack=tools))
+        root.append(tools)
+        page,fx,voices = column(gap=12),column(gap=12),column(gap=12)
+        for ident,title,child in [('play','Record & play',page),('fx','Effects',fx),('voices','Live voices',voices)]:
+            tools.add_titled(child,ident,title)
+        self.rig_tools = tools
         self.rig_record = btn('Record 10 s',lambda:self.test('render' if self.raw and not self.processed else 'record'),'suggested-action')
         self.rig_stop = btn('Stop',self.cancel_test,'destructive-action')
         self.rig_a = btn('A · Original',lambda:self.test('original'))
@@ -403,6 +410,8 @@ class Panel(Adw.ApplicationWindow):
                          hint('Record once. Play B and drag to hear changes. A stays dry. Recording uses your physical mic even when muted.')))
         pad = Gtk.DrawingArea(hexpand=True,content_height=170)
         self.rig_pad = pad
+        self.morph = Gtk.CheckButton(label='Control live RVC mix and pitch instead')
+        self.morph.connect('toggled',lambda _:pad.queue_draw())
         def draw(_,cr,w,h):
             cr.set_source_rgb(.055,.105,.16)
             cr.paint()
@@ -414,8 +423,12 @@ class Panel(Adw.ApplicationWindow):
                 cr.move_to(0,i*h/8)
                 cr.line_to(w,i*h/8)
                 cr.stroke()
-            x = 12+(w-24)*self.config['RigDrive']
-            y = 12+(h-24)*(1-self.config['RigSpace'])
+            if self.morph.get_active():
+                x = 12+(w-24)*self.config['RigMix']
+                y = 12+(h-24)*(12-self.config['RigPitch'])/24
+            else:
+                x = 12+(w-24)*self.config['RigDrive']
+                y = 12+(h-24)*(1-self.config['RigSpace'])
             cr.set_source_rgba(.36,.96,.81,.45)
             cr.move_to(x,0)
             cr.line_to(x,h)
@@ -429,6 +442,10 @@ class Panel(Adw.ApplicationWindow):
         def move(x,y):
             drive = (x-12)/max(1,pad.get_width()-24)
             space = 1-(y-12)/max(1,pad.get_height()-24)
+            if self.morph.get_active():
+                self.apply_values(dict(RigMix=round(min(1,max(0,drive)),2),RigPitch=round(min(12,max(-12,space*24-12)),1)))
+                pad.queue_draw()
+                return
             self.apply_values({'RigOn':True,'RigDrive':round(min(1,max(0,drive)),2),
                                'RigSpace':round(min(1,max(0,space)),2)})
             pad.queue_draw()
@@ -441,12 +458,19 @@ class Panel(Adw.ApplicationWindow):
                 move(x+dx,y+dy)
         drag.connect('drag-update',update)
         pad.add_controller(drag)
-        page.append(card(label('Clean → Distorted      ·      Dry ↑ Echo','heading'),pad,
+        self.axes = label('Clean → Distorted      ·      Dry ↑ Echo','heading')
+        self.morph.connect('toggled',lambda w:self.axes.set_text('Natural → Converted     ·     Low ↑ High' if w.get_active() else 'Clean → Distorted      ·      Dry ↑ Echo'))
+        page.append(card(self.axes,pad,self.morph,
                          self.slider('Drive','RigDrive',0,1,.01),
                          self.slider('Room','RigSpace',0,1,.01)))
         for key in ('RigDrive','RigSpace'):
             self.controls[key].connect('value-changed',lambda _:pad.queue_draw())
-        page.append(card(self.flag('Radio comms','RigRadio'),
+        self.take_text = hint('')
+        self.take_text.set_selectable(True)
+        self.take_button = btn('Transcribe take',self.transcribe_take)
+        self.reading_take = False
+        page.append(card(self.take_button,self.take_text))
+        fx.append(card(self.flag('Radio comms','RigRadio'),
                          self.flag('React to volume','RigReact'),
                          hint('Quiet phrases add room reflections. Loud phrases add grit.')))
 
@@ -459,6 +483,8 @@ class Panel(Adw.ApplicationWindow):
             status.set_text('Preparing reference…')
             def done(message):
                 choose.set_sensitive(True)
+                if message.startswith('Reference saved') and not self.session:
+                    self.load_references()
                 status.set_text(message)
                 return False
             def convert():
@@ -485,7 +511,7 @@ class Panel(Adw.ApplicationWindow):
         drop = Gtk.DropTarget.new(Gio.File,Gdk.DragAction.COPY)
         drop.connect('drop',lambda _,file,x,y:prepare(file.get_path()))
         choose.add_controller(drop)
-        page.append(card(line('Drop audio here',choose),status))
+        voices.append(card(line('Drop audio here',choose),status))
 
         prompt = Gtk.Entry(placeholder_text='1940s detective on a stormy payphone',hexpand=True,max_length=512)
         feedback = hint('Sends only your description to the local LLM. Preview the values before applying.')
@@ -526,7 +552,159 @@ class Panel(Adw.ApplicationWindow):
         apply = btn('Apply',accept)
         clear()
         prompt.connect('changed',clear)
-        page.append(card(label('Prompt to DSP','heading'),box(prompt,generate,apply),feedback))
+        self.voice_tools(voices,fx)
+        fx.append(card(label('Prompt to DSP','heading'),box(prompt,generate,apply),feedback))
+
+    def transcribe_take(self):
+        sample = self.raw
+        if not sample or self.reading_take:
+            return
+        self.reading_take = True
+        self.take_text.set_text('Recognizing English locally…')
+        self.refresh()
+        def finish(text):
+            self.reading_take = False
+            if not self.closed:
+                if self.raw is sample:
+                    self.take_text.set_text(text)
+                self.refresh()
+            return False
+        def decode():
+            try:
+                from voicerig.take import transcribe
+                result = transcribe(sample)
+            except Exception as exc:
+                result = str(exc)
+            GLib.idle_add(finish,result)
+        threading.Thread(target=decode,daemon=True).start()
+
+    def voice_tools(self,page,fx):
+        self.config.update(RigPitch=0.,RigMix=1.,RigCustomIR=False)
+        self.reference_paths = ['']
+        self.reference = Gtk.DropDown.new_from_strings(['No reference'])
+        self.load_references()
+        self.captions = Gtk.Switch()
+        self.stage = Gtk.Switch()
+        self.bleep = Gtk.Entry(placeholder_text='Words, separated by commas',max_length=160)
+        self.rvc_path = Gtk.Entry(placeholder_text='Folder with three ONNX models',hexpand=True)
+        self.morph.set_sensitive(False)
+        self.mode_rig = choice(['Natural mic','RVC v2 · CUDA','Character rewrite','Translate'],0,lambda _:None)
+        def rvc_mode(w,_):
+            use_rvc = w.get_selected()==1
+            self.morph.set_sensitive(use_rvc)
+            if not use_rvc:
+                self.morph.set_active(False)
+        self.mode_rig.connect('notify::selected',rvc_mode)
+        self.roles = Gtk.Entry(placeholder_text='e.g. a dry-witted detective',max_length=320)
+        self.languages = ['English','Spanish','German','French','Japanese','Korean','Italian','Chinese','Portuguese','Russian']
+        self.language = choice(self.languages,0,lambda _:None)
+        self.live_opts = column(line('Live microphone',self.mode_rig),
+            line('English captions',self.captions),line('Cue soundstage by voice',self.stage),
+            line('Experimental bleep',self.bleep),
+            hint('Bleep adds 280 ms. Recognition can be late and words may be audible. Use with Natural mic only.'),
+            line('Voice reference',self.reference),line('Character',self.roles),
+            line('Output language',self.language),line('RVC model',self.rvc_path))
+        self.live_text = label('Choose options before Start. No audio goes to a cloud service.')
+        self.live_text.set_selectable(True)
+        self.worker_text = hint('Rewrite and translate need English recognition, a local LLM and cloned TTS. Voice replacement stays silent while unavailable.')
+        self.line_text = Gtk.Entry(placeholder_text='A line to send through the virtual mic',hexpand=True,max_length=240)
+        self.say_line = btn('Speak',lambda:self.speak_live(False))
+        self.double = btn('Stunt double',self.stunt)
+        page.append(card(label('Live voice director','heading'),self.live_opts,self.worker_text,self.live_text,
+                         box(self.line_text,self.say_line,self.double),
+                         hint('Ctrl+Shift+D uses the previous 25 seconds of recognized mic speech. Speak and Stunt double send audio to your call.')))
+        self.ir_message = hint('Choose a WAV impulse response for this session.')
+        fx.append(card(label('Cinematic rack','heading'),self.flag('Actor triggers','RigActor'),
+            self.flag('Preserve unvoiced sounds','RigPreserve'),
+            self.flag('Radio squelch','RigPTT'),self.slider('Octave down','RigSub',0,1,.01),
+            self.option('Soundstage','RigBed',['Off','Rain','Cockpit','Cavern']),
+            self.slider('Bed level','RigBedLevel',0,1,.01),
+            box(btn('Load room WAV',self.select_ir),self.flag('Custom room','RigCustomIR')),self.ir_message))
+        self.controls['RigCustomIR'].set_sensitive(False)
+        page.append(card(label('Live RVC controls','heading'),
+            self.slider('Pitch','RigPitch',-12,12,.5,' st'), self.slider('Converted mix','RigMix',0,1,.01),
+            hint('Mix below 1 or preservation blends in natural speech. CUDA requires a running FP16 worker and an exported model.')))
+        self.live_timer = GLib.timeout_add(150,self.live_update)
+
+    def select_ir(self):
+        dialog = Gtk.FileChooserNative.new('Room impulse response',self,Gtk.FileChooserAction.OPEN,'Load','Cancel')
+        self.ir_dialog = dialog
+        def done(msg,ok):
+            self.ir_message.set_text(msg)
+            if ok:
+                self.controls['RigCustomIR'].set_sensitive(True)
+                self.apply_values(dict(RigCustomIR=True,RigOn=True))
+            return False
+        def load(path):
+            try:
+                from voicerig.rack import load_ir
+                GLib.idle_add(done,load_ir(path),True)
+            except Exception as exc:
+                GLib.idle_add(done,str(exc),False)
+        def response(d,result):
+            if result==Gtk.ResponseType.ACCEPT and d.get_file():
+                threading.Thread(target=load,args=(d.get_file().get_path(),),daemon=True).start()
+            d.destroy()
+            self.ir_dialog = None
+        dialog.connect('response',response)
+        dialog.show()
+
+    def load_references(self):
+        from voicerig.profiles import PROFILES_DIR
+        names = ['No reference']
+        self.reference_paths = ['']
+        for path in sorted(PROFILES_DIR.glob('*/reference_10s.wav')):
+            if not path.resolve().is_relative_to(PROFILES_DIR.resolve()):
+                continue
+            names.append(path.parent.name)
+            self.reference_paths.append(str(path))
+        self.reference.set_model(Gtk.StringList.new(names))
+        self.reference.set_selected(0)
+
+    def live_options(self):
+        mode = self.mode_rig.get_selected()
+        reference = self.reference_paths[self.reference.get_selected()]
+        words = self.bleep.get_text().strip()
+        folder = self.rvc_path.get_text().strip()
+        if mode==1 and not folder:
+            raise ValueError('Choose an RVC model folder before starting.')
+        if mode>=2 and not reference:
+            raise ValueError('Import and select a voice reference for speech replacement.')
+        if words and mode:
+            raise ValueError('Clear the experimental bleep list before using voice replacement.')
+        return dict(listen=bool(self.captions.get_active() or self.stage.get_active() or words or mode>=2),
+                    stage=self.stage.get_active(),words=words,reference=reference,
+                    rvc=folder if mode==1 else '',mode=['off','off','rewrite','translate'][mode],
+                    style=self.roles.get_text(),language=self.languages[self.language.get_selected()])
+
+    def live_update(self):
+        s = self.session
+        bus = getattr(s,'bus',None)
+        active = bool(bus and s.ready and not s.halt.is_set() and not self.muted and
+                      not s.switching and not self.recording and not bus.suspended)
+        self.say_line.set_sensitive(bool(active and bus.speech))
+        self.double.set_sensitive(bool(active and bus.speech and bus.bridge))
+        if bus:
+            self.worker_text.set_text(bus.status())
+            self.live_text.set_text((bus.caption or 'Listening…') if active and bus.bridge else
+                                    'Live voice' if active else 'Waiting for live audio')
+        else:
+            self.live_text.set_text('Start the microphone to use live voice tools.')
+            self.worker_text.set_text('Replacement modes stay silent until ready. Stop to change routing.')
+        return True
+
+    def stunt(self):
+        self.speak_live(True)
+
+    def speak_live(self,stunt):
+        self.live_update()
+        if not (self.double if stunt else self.say_line).get_sensitive():
+            self.say('Start with a voice reference. Enable captions for Stunt double.')
+            return
+        director = self.session.bus.speech
+        ok = director.stunt() if stunt else director.speak(self.line_text.get_text())
+        if not ok:
+            self.say(director.status)
 
     def isolation(self):
         p = self.pages[3]
@@ -740,6 +918,8 @@ class Panel(Adw.ApplicationWindow):
         self.compact.set_sensitive(not busy)
         for i,b in enumerate(self.nav):
             b.set_sensitive(not busy or b.get_active())
+        self.take_button.set_sensitive(not locked and not self.reading_take and bool(self.raw))
+        self.live_opts.set_sensitive(not locked)
         self.rig_stop.set_visible(busy)
         self.rig_record.set_sensitive(self.rec.get_sensitive())
         self.rig_record.set_label('Refresh take' if self.raw and not self.processed and not busy else 'Record 10 s')
@@ -814,6 +994,15 @@ class Panel(Adw.ApplicationWindow):
         self.stop_reason = ''
         self.session = audio.Session(self.selected,self.ai,self.config.copy(),self.muted,
                                       lambda *a:GLib.idle_add(self.event,*a))
+        try:
+            options = self.live_options()
+            if options['listen'] or options['rvc'] or options['reference']:
+                from voicerig.live import LiveBus
+                self.session.bus = LiveBus(options,1024 if self.ai else 960)
+        except Exception as exc:
+            self.session = None
+            self.say(str(exc))
+            return
         self.session.start()
         self.refresh()
 
@@ -981,6 +1170,7 @@ class Panel(Adw.ApplicationWindow):
             self.job.stop()
 
     def clear_take(self):
+        self.take_text.set_text('')
         self.take_peak = None
         self.raw = self.processed = b''
         self.progress.set_fraction(0)
@@ -1163,7 +1353,7 @@ class Panel(Adw.ApplicationWindow):
             return
         self.closed = True
         self.raw = self.processed = b''
-        for source in (self.subscription,self.timer,self.writing):
+        for source in (self.subscription,self.timer,self.writing,self.live_timer):
             if source:
                 GLib.source_remove(source)
         if self.writing:
@@ -1183,7 +1373,7 @@ class Studio(Adw.Application):
         css.load_from_data(STYLE.read_bytes())
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(),css,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         for name,method,key in [('mute','toggle_mute','m'),('start','toggle','Return'),
-                                ('compact','compact_view','k'),('quit','quit_app','q')]:
+                                ('compact','compact_view','k'),('quit','quit_app','q'),('stunt','stunt','<Shift>d')]:
             action = Gio.SimpleAction.new(name,None)
             action.connect('activate',lambda a,v,m=method:getattr(self.panel,m)() if self.panel else None)
             self.add_action(action)
@@ -1200,6 +1390,8 @@ class Studio(Adw.Application):
             self.activate()
         elif not self.panel:
             return 1
+        elif args == ['--stunt-double']:
+            self.panel.stunt()
         elif args == ['--toggle-mute']:
             self.panel.toggle_mute()
         elif args == ['--stop']:
