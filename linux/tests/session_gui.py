@@ -62,6 +62,11 @@ with ExitStack() as stack:
     wait(lambda:panel.start.get_sensitive() and panel.subscription)
     assert panel.selected==mic and panel.ai==ai and panel.config['Native']==native
     for cycle in range(3):
+        panel.nav[6].set_active(True)
+        panel.controls["RigOn"].set_active(cycle != 0)
+        panel.controls["RigRadio"].set_active(cycle == 2)
+        panel.controls["RigReact"].set_active(cycle == 2)
+        assert panel.config["RigOn"] == (cycle != 0)
         click(panel.start)
         wait(lambda:panel.last_frame>0)
         assert panel.session.ready
