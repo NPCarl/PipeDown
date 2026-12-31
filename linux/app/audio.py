@@ -1,4 +1,5 @@
 """Linux transport and two explicitly selected processing engines."""
+from collections import deque
 import ctypes as ct
 import fcntl
 import json
@@ -6,6 +7,8 @@ import math
 import os
 import queue
 import select
+import shlex
+from concurrent.futures import ThreadPoolExecutor
 import struct
 import subprocess as sp
 import tempfile
@@ -91,6 +94,17 @@ def virtual():
                 raise CleanupError(f'Virtual microphone cleanup failed: {exc}') from exc
 
 
+def has_arg(args, key, value):
+    if isinstance(args,dict):
+        return args.get(key)==value
+    try:
+        tokens = shlex.split(str(args))
+    except ValueError:
+        return False
+    matches = [x for x in tokens if x.startswith(key+'=')]
+    return matches == [key+'='+value]
+
+
 def remove_source(module, fifo):
     # Short listings have stable ID, name and argument columns. Check the
     # unique FIFO too, in case the server restarted and reused the ID.
@@ -99,12 +113,12 @@ def remove_source(module, fifo):
     for line in rows:
         fields = line.split(None, 2)
         if fields[:2] == [module, 'module-pipe-source'] and len(fields) == 3:
-            owned = fifo in fields[2]
+            owned = has_arg(fields[2],'file',fifo)
             break
     if not owned:
         modules = json.loads(pulse('-f', 'json', 'list', 'modules'))
         owned = any(str(m.get('index')) == module and m.get('name') == 'module-pipe-source'
-                    and fifo in str(m.get('argument') or m.get('arguments'))
+                    and has_arg(m.get('argument') or m.get('arguments'),'file',fifo)
                     for m in modules)
     if owned:
         pulse('unload-module', module)
@@ -241,7 +255,7 @@ def echo_source(source):
                    'sink_properties=device.description=PipeDown_Speakers')
     try:
         for _ in range(40):
-            if name in pulse('list','short','sources'):
+            if any(r['name']==name for r in json.loads(pulse('-f','json','list','sources'))):
                 break
             time.sleep(.05)
         else:
@@ -249,7 +263,9 @@ def echo_source(source):
         yield name
     finally:
         for row in pulse('list','short','modules').splitlines():
-            if row.split()[:2] == [module,'module-echo-cancel'] and key in row:
+            cols = row.split(None,2)
+            if (len(cols)==3 and cols[:2]==[module,'module-echo-cancel']
+                    and has_arg(cols[2],'source_name',name) and has_arg(cols[2],'sink_name',sink)):
                 pulse('unload-module',module)
                 break
 
@@ -304,6 +320,56 @@ def audio_stream(stack, session, source):
     return reset(None),fd,drain
 
 
+def has_target():
+    try:
+        voice = json.loads(PROFILE.read_bytes())['Voice']
+        return (voice.get('IsEnrolled') is True and
+                all(isinstance(voice.get(k),list) and voice[k]
+                    for k in ('EnrollNData','KData','VData')))
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
+def profile_version():
+    try:
+        st = PROFILE.stat()
+        return st.st_ino, st.st_mtime_ns, st.st_size
+    except FileNotFoundError:
+        return None
+
+
+class Standby:
+    """At most one unused worker. Never send it microphone data."""
+    def __init__(self, session):
+        self.session = session
+        self.pool = ThreadPoolExecutor(1, thread_name_prefix='pipedown-warm')
+        self.pending = self.pool.submit(self.prepare)
+
+    def prepare(self):
+        stamp = profile_version()
+        engine = Neural(self.session.launch)
+        # Warm up the protocol and inference with silence only.
+        engine.process(bytes(engine.size), DEFAULT, '')
+        return stamp, engine
+
+    def take(self):
+        if not self.pending.done():
+            return None
+        stamp, engine = self.pending.result()
+        if stamp != profile_version():
+            self.pool.submit(self.session.retire,engine.proc)
+            engine = None
+        self.pending = self.pool.submit(self.prepare)
+        return engine
+
+    def close(self):
+        # Interrupt a worker blocked in receive before waiting for its thread.
+        self.session.shutting_down = True
+        for child in tuple(self.session.children):
+            request_stop(child)
+        self.pool.shutdown(wait=True,cancel_futures=True)
+
+
 class Session(threading.Thread):
     def __init__(self, source, ai, config, muted, send):
         super().__init__(daemon=True)
@@ -314,6 +380,7 @@ class Session(threading.Thread):
         self.actions = queue.SimpleQueue()
         self.halt = threading.Event()
         self.children = []
+        self.shutting_down = False
         self.beat = time.monotonic()
         self.ready = False
         self.last_scan = 0.
@@ -344,7 +411,7 @@ class Session(threading.Thread):
     def launch(self, args, **kwargs):
         child = sp.Popen(args, **kwargs)
         self.children.append(child)
-        if self.halt.is_set():
+        if self.halt.is_set() or self.shutting_down:
             child.terminate()
             raise InterruptedError
         return child
@@ -371,36 +438,59 @@ class Session(threading.Thread):
                 from studio import Adaptive
                 adaptive = Adaptive()
                 mic, fd, drain = audio_stream(stack,self,self.source)
+                if self.ai:
+                    spare = Standby(self)
+                    stack.callback(spare.close)
+                replacing = False
+                size = engine.size
                 self.beat = last = time.monotonic()
+                pending = deque()
                 drops = 0
                 last_write = time.monotonic()
                 epoch = 0
                 while not self.halt.is_set():
                     version, muted = self._privacy
                     if version != epoch:
+                        pending.clear()
                         if drain is not None:
                             with suppress(BlockingIOError):
                                 os.read(drain,65536)
                         if self.reset_capture is None:
                             raise RuntimeError('Capture reset unavailable. Restart the microphone.')
-                        if self.config.get('Native'):
+                        if self.config.get('Native') and (muted or not self.ai):
                             mic = self.reset_capture(mic)
                         if muted or version-epoch>1:
                             # Discard all delay lines, pending enrollment and adaptive history.
+                            adaptive = Adaptive()
                             if self.ai:
-                                self.retire(engine.proc)
+                                if not replacing:
+                                    # Retire asynchronously. Keep metadata only for muted UI.
+                                    spare.pool.submit(self.retire,engine.proc)
+                                    engine.info.update(progress=0,message='',match=0)
+                                    replacing = True
                             else:
                                 engine.close()
-                            engine = None
-                            adaptive = Adaptive()
-                            engine = fresh()
-                        if not muted and not self.config.get('Native'):
+                                engine = None
+                                engine = fresh()
+                        if not muted and not replacing and (self.ai or not self.config.get('Native')):
                             mic = self.reset_capture(mic)
+                        switch_start = time.monotonic()
                         epoch = version
                         if self._privacy[0]!=version:
                             continue
                         last = 0
-                    block = exact(mic.stdout, engine.size)
+                    if replacing and not muted:
+                        clean = spare.take()
+                        if clean is not None:
+                            engine = clean
+                            if not self.config['UniversalVoiceMode'] and not engine.info['target']:
+                                raise RuntimeError('Select Any Voice and enroll your voice first.')
+                            mic = self.reset_capture(mic)
+                            replacing = False
+                            last = 0
+                            if self._privacy[0]!=version:
+                                continue
+                    block = exact(mic.stdout, size)
                     if version != self._privacy[0]:
                         continue
                     try:
@@ -409,40 +499,67 @@ class Session(threading.Thread):
                             action = ''
                     except queue.Empty:
                         action = ''
+                    if action in ('target','blocked','cancel'):
+                        pending.clear()
                     start = time.monotonic()
-                    if muted:
-                        block = bytes(engine.size)
+                    if muted or replacing:
+                        block = bytes(size)
                         action = ''
                     config = adaptive.apply(block, self.config)
-                    out = engine.process(block, config, action)
+                    out = bytes(size) if muted or replacing else engine.process(block, config, action)
                     if version != self._privacy[0] or self.halt.is_set():
                         continue
                     duration = (time.monotonic()-start)*1000
-                    if muted:
-                        out = bytes(len(out))
-                    delivered = True
-                    try:
-                        if os.write(fd, out) != len(out):
-                            raise RuntimeError('Short write to virtual microphone')
-                    except BlockingIOError:
+                    # Enforce enrollment silence at the transport boundary too.
+                    if muted or action in ('target','blocked','cancel') or engine.info['progress']:
+                        out = bytes(size)
+                    # Nonblocking writes may refuse whole blocks. Preserve short
+                    # bursts without blocking capture or replaying across edges.
+                    pending.append(out)
+                    limit = 32000 // size  # one third of a second at 48 kHz
+                    if len(pending) > limit:
+                        drops += 1
+                        pending.popleft()
+                    delivered = False
+                    while pending and self._privacy[0]==version and not self.halt.is_set():
                         try:
-                            if drain is None:
-                                raise BlockingIOError
-                            skipped = os.read(drain, 65536)
-                            drops += len(skipped)//len(out)
-                            if os.write(fd, out) != len(out):
+                            if os.write(fd,pending[0]) != size:
                                 raise RuntimeError('Short write to virtual microphone')
                         except BlockingIOError:
-                            drops += 1
-                            delivered = False
+                            if drain is not None and time.monotonic()-last_write > .34:
+                                # Pulse FIFO has no active reader. Drop stale data.
+                                try:
+                                    skipped = os.read(drain,65536)
+                                except BlockingIOError:
+                                    break
+                                if not skipped:
+                                    break
+                                drops += len(skipped)//size + len(pending)-1
+                                pending.clear()
+                                pending.append(out)
+                                try:
+                                    if os.write(fd,out) != size:
+                                        raise RuntimeError('Short write to virtual microphone')
+                                except BlockingIOError:
+                                    break
+                            else:
+                                break
+                        pending.popleft()
+                        delivered = True
+                    if self._privacy[0]!=version:
+                        continue
                     if not delivered:
                         if time.monotonic()-last_write > 2:
                             raise RuntimeError('Virtual microphone is no longer accepting audio.')
                         continue
                     last_write = time.monotonic()
                     self.ready = True
-                    self.applied = version
                     self.beat = time.monotonic()
+                    if replacing and not muted:
+                        if self.beat - switch_start > 5:
+                            raise RuntimeError('Clean AI worker did not become ready.')
+                        continue
+                    self.applied = version
                     if self.beat-last >= .08 or engine.info['message']:
                         self.send('meter', level(block), level(out), dict(engine.info, epoch=version, ms=duration, preset=config['ActivePreset']), drops)
                         last = self.beat

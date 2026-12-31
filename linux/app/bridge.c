@@ -13,8 +13,10 @@
 
 static struct pw_main_loop *loop;
 static struct pw_stream *input, *output;
-static int16_t ring[8192];
-static uint32_t head, tail, limit;
+// Burst capacity, never a minimum prebuffer. Keep the graph quantum separate.
+#define CAPACITY 16384u
+static int16_t ring[CAPACITY];
+static uint32_t head, tail;
 static void quit_loop(void *unused);
 static int ack_fd;
 static bool skip_capture;
@@ -50,8 +52,8 @@ static void receive_pcm(void *data, int fd, uint32_t events) {
         tail = head;
         return;
     }
-    for (int i = 0; i < n/2; i++) ring[(head++) & 8191] = chunk[i];
-    if (head-tail > limit) tail = head-limit;
+    for (int i = 0; i < n/2; i++) ring[(head++) & (CAPACITY-1)] = chunk[i];
+    if (head-tail > CAPACITY) tail = head-CAPACITY;
 }
 
 static void capture(void *data) {
@@ -76,7 +78,7 @@ static void publish(void *data) {
     if (!d->data) count = 0;
     int16_t *samples = d->data;
     for (uint32_t i = 0; i < count; i++)
-        samples[i] = tail != head ? ring[(tail++) & 8191] : 0;
+        samples[i] = tail != head ? ring[(tail++) & (CAPACITY-1)] : 0;
     d->chunk->offset = 0;
     d->chunk->stride = 2;
     d->chunk->size = count * 2;
@@ -98,8 +100,7 @@ int main(int argc, char **argv) {
     loop = pw_main_loop_new(NULL);
     if (!loop) return 3;
     struct pw_loop *l = pw_main_loop_get_loop(loop);
-    limit = strcmp(argv[2],"safe")==0 ? 6144 : 3072;
-    const char *latency = limit > 3072 ? "1024/48000" : "512/48000";
+    const char *latency = strcmp(argv[2],"safe")==0 ? "1024/48000" : "512/48000";
     struct pw_properties *src = pw_properties_new(
         PW_KEY_NODE_NAME, "pipedown_capture", PW_KEY_MEDIA_TYPE, "Audio",
         PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Communication",

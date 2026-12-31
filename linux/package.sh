@@ -21,7 +21,7 @@ cp ../LICENSE "$dir/usr/share/doc/pipedown/copyright"
 cp README.md ../THIRD_PARTY_NOTICES.txt "$dir/usr/share/doc/pipedown/"
 cat > "$dir/DEBIAN/control" <<'CONTROL'
 Package: pipedown
-Version: 1.3.0~linux0.3.4
+Version: 1.3.0~linux0.3.5
 Section: sound
 Priority: optional
 Architecture: amd64

@@ -84,3 +84,71 @@ class Privacy(unittest.TestCase):
         with patch.object(audio.time,'monotonic',lambda:next(ticks)),patch.object(audio.os,'read',full):
             self.exercise(bytes,full)
         self.assertIn('no longer accepting',self.events[-1][1])
+
+    def test_saved_mic_missing(self):
+        self.session()
+        with patch.object(audio,'inputs',return_value={'fixture_pro':'fixture Pro'}), patch.object(audio,'audio_stream') as stream:
+            self.s.run()
+        stream.assert_not_called()
+        self.assertIn('disconnected',self.events[-1][1])
+
+    def test_reused_module_id_and_similar_fifo(self):
+        for args in ('file=/tmp/a/voice_backup','other=/tmp/a/voice','file=/tmp/a/voice file=x'):
+            calls=[]
+            def server(*a):
+                calls.append(a)
+                if a[0]=='list':return '44\tmodule-pipe-source\t'+args
+                if a[-1]=='modules':
+                    return audio.json.dumps([dict(index=44,name='module-pipe-source',argument=args)])
+                return '[]'
+            with patch.object(audio,'pulse',server):
+                audio.remove_source('44','/tmp/a/voice')
+            self.assertNotIn(('unload-module','44'),calls)
+
+    def test_second_instance_leaves_route_alone(self):
+        with patch.dict(audio.os.environ,XDG_RUNTIME_DIR='/tmp'), patch.object(
+                audio,'pulse',return_value='[{"name":"pipedown_mic"}]') as server:
+            with self.assertRaisesRegex(RuntimeError,'already exists'):
+                with audio.virtual():
+                    self.fail('non-owner acquired virtual mic')
+            server.assert_called_once_with('-f','json','list','sources')
+
+    def test_blocked_only_is_not_target(self):
+        with patch.object(audio,'PROFILE') as profile:
+            for data in (b'{}',b'{"Blocked":{}}',b'{"Voice":{"IsEnrolled":true}}',b'bad'):
+                profile.read_bytes.return_value=data
+                self.assertFalse(audio.has_target())
+
+    def test_nonblocking_output_burst(self):
+        for stalls in ([],[(20,35)],[(20,50)],[(20,35),(65,80)]):
+            self.session()
+            blocks=iter(range(140))
+            def read(n):
+                self.tick=next(blocks,140)
+                if self.tick==140:return b''
+                return bytes([self.tick])*n
+            def write(fd,b):
+                if any(lo<=self.tick<hi for lo,hi in stalls):raise BlockingIOError()
+                self.out.append(b[0])
+                return len(b)
+            with patch.object(audio.Light,'process',lambda _,b,*args:b):
+                self.exercise(read,write)
+            self.assertEqual(self.out,list(range(140)))
+
+    def test_mute_invalidates_output_burst(self):
+        self.session()
+        frames=iter(range(90))
+        def read(n):
+            self.tick=next(frames,90)
+            if self.tick==90:return b''
+            if self.tick==15:self.s.muted=True
+            if self.tick==25:self.s.muted=False
+            return bytes([int(self.tick<25)])*n
+        def write(fd,b):
+            if self.tick<30:raise BlockingIOError()
+            self.out.append(b)
+            return len(b)
+        with patch.object(audio.Light,'process',lambda _,b,*args:b):
+            self.exercise(read,write)
+        self.assertGreater(len(self.out),50)
+        self.assertFalse(any(b''.join(self.out)))

@@ -171,7 +171,7 @@ class Panel(Adw.ApplicationWindow):
         self.stop_reason = ''
         self.test_error = ''
         self.take_peak = None
-        if not self.ai or not audio.PROFILE.exists():
+        if not self.ai:
             self.config['UniversalVoiceMode'] = True
         self.selected = saved.get('source','') if isinstance(saved.get('source'),str) else ''
         self.muted = bool(saved.get('mute',False))
@@ -477,7 +477,7 @@ class Panel(Adw.ApplicationWindow):
         self.changed()
 
     def change_mode(self,i):
-        if i and not audio.PROFILE.exists():
+        if i and not audio.has_target():
             self.mode.set_selected(0)
             self.say('Start AI and enroll in Isolation first.')
             return
@@ -856,7 +856,7 @@ class Panel(Adw.ApplicationWindow):
         if self.subscriber:
             self.subscriber.stdout.close()
             if self.subscriber.poll() is None:
-                self.subscriber.terminate()
+                audio.request_stop(self.subscriber)
             threading.Thread(target=self.subscriber.wait, daemon=True).start()
             self.subscriber = None
 
