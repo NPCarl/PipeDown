@@ -25,7 +25,8 @@ static void boundary(void *data, int fd, uint32_t events) {
     while (read(STDIN_FILENO, buf, sizeof(buf)) > 0) {}
     tail = head;
     skip_capture = true;
-    if (pw_stream_flush(input, false) < 0 || pw_stream_flush(output, false) < 0 ||
+    // Do not flush the server-owned output buffers. Keep publishing silence.
+    if (pw_stream_flush(input, false) < 0 ||
         write(ack_fd, &cmd, 1) != 1) quit_loop(NULL);
 }
 static void quit_loop(void *unused) { pw_main_loop_quit(loop); }

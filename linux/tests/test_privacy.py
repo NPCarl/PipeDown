@@ -68,3 +68,19 @@ class Privacy(unittest.TestCase):
         self.s.muted=True
         self.exercise(bytes)
         self.assertEqual(self.events[-1],('done','reset failed'))
+
+    def test_open_failure(self):
+        self.session()
+        with patch.object(audio,'inputs',return_value=['fixture']), patch.object(
+                audio,'audio_stream',side_effect=OSError('missing sink')):
+            self.s.run()
+        self.assertFalse(self.s.ready)
+        self.assertEqual(self.events,[('done','missing sink')])
+
+    def test_backpressure_timeout(self):
+        self.session()
+        def full(*args):raise BlockingIOError()
+        ticks=iter(range(100))
+        with patch.object(audio.time,'monotonic',lambda:next(ticks)),patch.object(audio.os,'read',full):
+            self.exercise(bytes,full)
+        self.assertIn('no longer accepting',self.events[-1][1])
