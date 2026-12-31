@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Sets up cleanly isolated Python virtual environments for a Linux Dual-GPU rig:
-#   - venv-cuda : NVIDIA GTX 1660 Ti (6 GB Turing CUDA, FP16) -> Real-Time VC
+#   - venv-cuda : NVIDIA GTX 1660 SUPER (6 GB Turing CUDA, FP16) -> Real-Time VC
 #   - venv-rocm : AMD Radeon AI PRO R9700 (32 GB RDNA 4 / gfx1201 ROCm) -> Qwen3-TTS 1.7B
 #   - venv-cpu  : CPU sherpa-onnx -> Streaming Moonshine v2 / Nemotron 0.6B STT
 set -euo pipefail
+echo "Prototype disabled. See VOICERIG_INSTALL.md for worker status." >&2
+exit 1
 
 ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/pipedown/voicerig/envs"
 mkdir -p "$ROOT"
 
-echo "[1/3] Creating venv-cuda (GTX 1660 Ti — CUDA FP16)..."
+echo "[1/3] Creating venv-cuda (GTX 1660 SUPER — CUDA FP16)..."
 python3 -m venv "$ROOT/venv-cuda"
 "$ROOT/venv-cuda/bin/pip" install --upgrade pip
 "$ROOT/venv-cuda/bin/pip" install numpy onnxruntime-gpu torch --index-url https://download.pytorch.org/whl/cu124

@@ -14,8 +14,8 @@ from voicerig.profiles import REVERB_PRESETS, TRANSLATE_LANGUAGES, VC_BACKENDS
 
 BACKEND_LABELS = [
     'DSP Rack Only (Zero GPU)',
-    'RVC v2 FP16 (GTX 1660 Ti)',
-    'Seed-VC 10s Clone (GTX 1660 Ti)',
+    'RVC v2 FP16 (GTX 1660 SUPER)',
+    'Seed-VC 10s Clone (GTX 1660 SUPER)',
 ]
 
 
@@ -160,7 +160,7 @@ class VoiceRigPage:
         self._profile_ids: list[str] = []
 
         # Status pills
-        self.pill_vc = _lbl('1660 Ti VC: Offline', 'status', False)
+        self.pill_vc = _lbl('1660 SUPER VC: Offline', 'status', False)
         self.pill_llm = _lbl('R9700 LLM: Offline', 'status', False)
         self.pill_tts = _lbl('R9700 TTS: Offline', 'status', False)
         self.pill_stt = _lbl('CPU STT: Offline', 'status', False)
@@ -184,7 +184,7 @@ class VoiceRigPage:
         card1 = _card(
             _box(_lbl('Character & 10-Second Drop-to-Clone', 'heading'), self.master_sw),
             _box(self.profile_dd, import_btn, gap=8),
-            _line('Live Voice Engine (GTX 1660 Ti)', self.backend_dd),
+            _line('Live Voice Engine (GTX 1660 SUPER)', self.backend_dd),
             _box(self.pill_vc, self.pill_llm, self.pill_tts, self.pill_stt, gap=6),
         )
 
@@ -457,7 +457,7 @@ class VoiceRigPage:
 
     def _update_health_ui(self, status: dict[str, bool]) -> None:
         pairs = [
-            (self.pill_vc, '1660 Ti VC', status.get('vc_1660ti', False)),
+            (self.pill_vc, '1660 SUPER VC', status.get('vc_1660ti', False)),
             (self.pill_llm, 'R9700 LLM', status.get('llm_r9700', False)),
             (self.pill_tts, 'R9700 TTS', status.get('tts_r9700', False)),
             (self.pill_stt, 'CPU STT', status.get('stt_cpu', False)),

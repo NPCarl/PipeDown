@@ -371,10 +371,9 @@ class Standby:
 
 
 class Session(threading.Thread):
-    def __init__(self, source, ai, config, muted, send, voicerig=None):
+    def __init__(self, source, ai, config, muted, send):
         super().__init__(daemon=True)
         self.source, self.ai, self.config, self.send = source, ai, config, send
-        self.voicerig = voicerig
         self._privacy = (0, bool(muted))
         self.applied = 0
         self.reset_capture = None
@@ -437,6 +436,7 @@ class Session(threading.Thread):
                 if self.source not in inputs():
                     raise RuntimeError('Selected microphone is disconnected')
                 from studio import Adaptive
+                from voicerig import Rack
                 adaptive = Adaptive()
                 mic, fd, drain = audio_stream(stack,self,self.source)
                 if self.ai:
@@ -444,6 +444,7 @@ class Session(threading.Thread):
                     stack.callback(spare.close)
                 replacing = False
                 size = engine.size
+                rack = Rack(size)
                 self.beat = last = time.monotonic()
                 pending = deque()
                 drops = 0
@@ -452,6 +453,7 @@ class Session(threading.Thread):
                 while not self.halt.is_set():
                     version, muted = self._privacy
                     if version != epoch:
+                        rack.reset()
                         pending.clear()
                         if drain is not None:
                             with suppress(BlockingIOError):
@@ -507,20 +509,16 @@ class Session(threading.Thread):
                         block = bytes(size)
                         action = ''
                     config = adaptive.apply(block, self.config)
-                    if self.voicerig is not None and self.voicerig.requires_dry_leveler_bypass():
-                        config = dict(config, BypassLevelerForVc=True)
                     out = bytes(size) if muted or replacing else engine.process(block, config, action)
                     if version != self._privacy[0] or self.halt.is_set():
                         continue
-                    duration = (time.monotonic()-start)*1000
                     # Enforce enrollment silence at the transport boundary too.
-                    if muted or action in ('target','blocked','cancel') or engine.info['progress']:
+                    if muted or replacing or action in ('target','blocked','cancel') or engine.info['progress']:
+                        rack.reset()
                         out = bytes(size)
-                    elif self.voicerig is not None and self.voicerig.enabled:
-                        try:
-                            out = self.voicerig.process_block(out, engine.info)
-                        except Exception:
-                            pass  # Never drop mic audio if VoiceRig hits an error
+                    else:
+                        out = rack.process(out, config)
+                    duration = (time.monotonic()-start)*1000
                     # Nonblocking writes may refuse whole blocks. Preserve short
                     # bursts without blocking capture or replaying across edges.
                     pending.append(out)

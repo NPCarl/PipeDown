@@ -20,7 +20,7 @@ CAMPP_SHM_PATH = Path('/dev/shm/pipedown_campp_emb_v1')
 
 
 class VcWorkerClient:
-    """Low-latency Unix socket client talking to the GTX 1660 Ti (venv-cuda) VC worker.
+    """Low-latency Unix socket client talking to the GTX 1660 SUPER (venv-cuda) VC worker.
 
     Falls back cleanly to dry audio if the CUDA worker is offline or reloading.
     """

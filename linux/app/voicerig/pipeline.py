@@ -163,7 +163,7 @@ class VoiceRigPipeline:
             )
             return (np.clip(out, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
 
-        # 3. Fast Lane Real-Time VC on GTX 1660 Ti (Core #3) + Emotion Bypass Blend (Core #5)
+        # 3. Fast Lane Real-Time VC on GTX 1660 SUPER (Core #3) + Emotion Bypass Blend (Core #5)
         ve = effective.get('voice_engine', {})
         backend = str(ve.get('live_backend', 'dsp_only'))
         vc_audio, vc_ok = self._vc.convert(

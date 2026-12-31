@@ -20,4 +20,3 @@ button.listen { padding: 14px 10px; border-radius: 12px; }
 .status.muted { background: alpha(#ff8a64,.22); }
 scale trough { min-height: 5px; }
 progressbar trough, progressbar progress { min-height: 6px; border-radius: 6px; }
-.xy-pad { border-radius: 14px; border: 1px solid alpha(@window_fg_color,.14); }

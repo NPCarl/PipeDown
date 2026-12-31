@@ -1,0 +1,70 @@
+import sys
+from pathlib import Path
+import threading
+import unittest
+from unittest.mock import patch
+import numpy as np
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
+import audio
+import studio
+from voicerig import Rack, DEFAULTS
+
+
+class VoiceRigTests(unittest.TestCase):
+    def test_bypass_and_reset(self):
+        for n in (480,512):
+            rack = Rack(2*n)
+            pcm = np.random.default_rng(42).integers(-32768,32768,n,dtype='<i2').tobytes()
+            self.assertIs(rack.process(pcm,DEFAULTS),pcm)
+            cfg = dict(DEFAULTS,RigOn=True,RigSpace=1.,RigRadio=True)
+            self.assertNotEqual(rack.process(pcm,cfg),pcm)
+            silence = bytes(n*2)
+            self.assertTrue(any(rack.process(silence,cfg)+rack.process(silence,cfg)))
+            rack.reset()
+            self.assertFalse(any(b''.join(rack.process(silence,cfg) for _ in range(40))))
+            rack.process(pcm,cfg)
+            self.assertIs(rack.process(pcm,DEFAULTS),pcm)
+            self.assertFalse(any(b''.join(rack.process(silence,cfg) for _ in range(40))))
+
+    def test_radio(self):
+        for n in (480,512):
+            for freq, low, high in [(1000,.9,1.1),(8000,0,.01)]:
+                rack = Rack(2*n)
+                tone = (12000*np.sin(2*np.pi*np.arange(n*6)*freq/48000)).astype('<i2')
+                for frame in np.split(tone,6):
+                    out = rack.process(frame.tobytes(),dict(RigOn=True,RigRadio=True))
+                gain = np.std(np.frombuffer(out,'<i2'))/np.std(frame)
+                self.assertTrue(low <= gain < high, gain)
+
+    def test_enrollment_clears_tail(self):
+        from types import SimpleNamespace
+        cfg = dict(audio.DEFAULT,RigOn=True,RigSpace=1.)
+        output = []
+        session = audio.Session('mic',False,cfg,False,lambda *a:None)
+        engine = SimpleNamespace(size=1024,info=dict(progress=0,message=''),close=lambda:None)
+        ticks = iter(range(48))
+        def read(n):
+            i = next(ticks,48)
+            if i==48:
+                return b''
+            if i==5:
+                session.enroll('target')
+            engine.info['progress'] = .5 if 6<=i<=8 else 0
+            return b'\x12\x26'*512 if i<=8 else bytes(n)
+        engine.process = lambda data,*args:data
+        stream = SimpleNamespace(stdout=SimpleNamespace(read=read))
+        with patch.object(audio,'inputs',return_value=['mic']), patch.object(audio,'Light',return_value=engine), \
+             patch.object(audio,'audio_stream',return_value=(stream,123,None)), \
+             patch.object(audio.os,'write',lambda fd,b:output.append(b) or len(b)):
+            session.run()
+        self.assertEqual(len(output),48)
+        self.assertTrue(any(output[4]))
+        self.assertFalse(any(b''.join(output[5:])))
+
+    def test_render(self):
+        raw = np.random.default_rng(9).integers(-18000,18000,48000,dtype='<i2').tobytes()
+        def render(on):
+            return studio.render(raw, False, dict(audio.DEFAULT,RigOn=on,RigDrive=.9,
+                                 RigSpace=.7,RigReact=True),None,threading.Event())
+        self.assertNotEqual(render(False)[:len(raw)],render(True)[:len(raw)])

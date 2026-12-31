@@ -1,5 +1,2 @@
-"""PipeDown VoiceRig — Linux dual-GPU vocal workstation sidecar package."""
-from .profiles import ProfileManager, PROMPT_TO_DSP_SCHEMA
-from .pipeline import VoiceRigPipeline
-
-__all__ = ['ProfileManager', 'PROMPT_TO_DSP_SCHEMA', 'VoiceRigPipeline']
+"""VoiceRig CPU preview. Experimental workers are never started on import."""
+from .rack import Rack, DEFAULTS

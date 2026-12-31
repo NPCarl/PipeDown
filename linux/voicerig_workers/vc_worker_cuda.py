@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GTX 1660 Ti (6 GB CUDA, venv-cuda) Real-Time Voice Conversion Worker.
+"""GTX 1660 SUPER (6 GB CUDA, venv-cuda) Real-Time Voice Conversion Worker.
 
 Pinned strictly to CUDA_VISIBLE_DEVICES=0 with forced FP16 (Turing sm_75 has FP16
 Tensor Cores and no native BF16). Listens on Unix socket for 512-sample 48 kHz hops

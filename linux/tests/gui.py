@@ -53,6 +53,9 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(ui.Panel,'scan'), patch.
     panel.pick_device.emit('clicked')
     assert panel.nav[0].get_active()
     panel.quick.set_selected(3)
+    panel.controls["RigOn"].set_active(True)
+    panel.controls["RigDrive"].set_value(.42)
+    assert panel.config["RigOn"] and panel.config["RigDrive"] == .42
     for i,b in enumerate(panel.nav):
         b.set_active(True)
         tick(.18)
@@ -96,4 +99,4 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(ui.Panel,'scan'), patch.
     assert saved['sound_profile']=='Broadcast'
     assert saved['mute'] and saved['source']=='usb'
     assert not failures,failures
-print('GTK4 and Libadwaita: all six views, controls, device selection and test reprocessing passed')
+print('GTK4 and Libadwaita: all seven views, controls, device selection and test reprocessing passed')

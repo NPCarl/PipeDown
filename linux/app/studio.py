@@ -102,6 +102,7 @@ def envelope(raw, bars=112):
     return [audio.level(raw[i:i+step]) for i in range(0,len(raw),step)][:bars]
 
 def render(raw, ai, config, launch, stop):
+    from voicerig import Rack
     # Re-render the same take with fresh DSP state. Include the delayed tail.
     with ExitStack() as stack:
         engine = audio.Neural(launch) if ai else audio.Light()
@@ -110,11 +111,14 @@ def render(raw, ai, config, launch, stop):
             raise ValueError('Enroll your voice first.')
         result = bytearray()
         adapt = Adaptive()
-        for i in range(0,len(raw)+14400,engine.size):
+        rack = Rack(engine.size)
+        tail = 14400 + (36*engine.size if config.get('RigOn') else 0)
+        for i in range(0,len(raw)+tail,engine.size):
             if stop.is_set():
                 raise InterruptedError
             frame = raw[i:i+engine.size].ljust(engine.size,b'\0')
-            result.extend(engine.process(frame,adapt.apply(frame,config),''))
+            clean = engine.process(frame,adapt.apply(frame,config),'')
+            result.extend(rack.process(clean,config))
         return bytes(result)
 
 class Audition(threading.Thread):

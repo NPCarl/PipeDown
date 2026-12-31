@@ -96,8 +96,6 @@ public sealed class CamPlusPlusEncoder : IDisposable
 
     private volatile float _liveTargetSimilarity;
     private volatile float _liveBlockedSimilarity;
-    private volatile float[]? _lastLiveEmbedding;
-    public float[]? LastLiveEmbedding => _lastLiveEmbedding;
 
     public bool IsLoaded => _session != null;
     public string ActiveProvider => _activeProvider;
@@ -286,7 +284,6 @@ public sealed class CamPlusPlusEncoder : IDisposable
 
             if (!TryComputeEmbedding16k(windowBuf, embBuf))
                 continue;
-            _lastLiveEmbedding = embBuf.ToArray();
 
             if (targetRef != null)
             {

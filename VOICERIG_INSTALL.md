@@ -1,45 +1,38 @@
-# PipeDown VoiceRig (`linux-port` Drop-In Pack)
+# PipeDown VoiceRig · CPU preview
 
-Complete local Linux vocal workstation integrated directly into **PipeDown Studio** (`linux-port` branch), tuned for **NVIDIA GTX 1660 Ti (CUDA FP16 Fast Lane)** + **AMD Radeon AI PRO R9700 (Vulkan/ROCm 32 GB Async AI Lane)** + **CPU PipeDown Isolation & Streaming STT**.
+Development branch based on Linux Studio 0.3.5. No release or model installation.
+The import commit preserves the supplied overlay for comparison. Use the tip of
+voicerig-dev for testing. Do not unzip the original files over it.
 
-## Quick Install (on your `linux-port` branch)
+On a Linux desktop with GTK4, libadwaita, python3-gi-cairo, NumPy and SpeexDSP,
+run from this checkout without replacing the installed package. Close Studio
+first. To keep saved settings separate, run the following from the repo root.
 
-### Option A — Apply from this ZIP overlay
-```bash
-cd /path/to/PipeDown
-git checkout linux-port
-unzip -o PipeDown_VoiceRig_linux_port.zip -d .
-```
-
-### Option B — Apply the unified git patch
-```bash
-cd /path/to/PipeDown
-git checkout linux-port
-git apply PipeDown_VoiceRig_linux_port.patch
-```
-
-## Rebuild the .NET 10.0 Engine
-The C# engine gained `BypassLevelerForVc`, enriched telemetry (`in_db`, `out_db`, `gate`, `speaking`, `tse`), and zero-copy `/dev/shm/pipedown_campp_emb_v1` 512-dim CAM++ embedding export.
 ```bash
 dotnet publish linux/app/Engine.csproj -c Release -r linux-x64 --self-contained true
+cd linux
+/usr/bin/python3 -m unittest discover -s tests -v
+dbus-run-session -- xvfb-run -a /usr/bin/python3 tests/gui.py
+XDG_DATA_HOME="$HOME/.local/share/voicerig-preview" /usr/bin/python3 app/ui.py
 ```
-*(Or run your existing `linux/build.sh` / packaging script.)*
 
-## Set Up Isolated Dual-GPU Worker Environments
-```bash
-chmod +x linux/voicerig_workers/setup_dual_gpu.sh linux/voicerig_workers/start_workers.sh
-./linux/voicerig_workers/setup_dual_gpu.sh
-```
-This creates three isolated Python venvs under `~/.local/share/pipedown/voicerig-envs/`:
-- `venv-cuda` — PyTorch CUDA (`CUDA_VISIBLE_DEVICES=0`, GTX 1660 Ti FP16 VC worker)
-- `venv-rocm` — PyTorch ROCm (`ROCR_VISIBLE_DEVICES=0`, AMD R9700 Qwen3-TTS 1.7B worker)
-- `venv-stt` — CPU `sherpa-onnx` streaming STT worker
+Choose Lightweight and use Test Lab with headphones. Compare the original to the
+processed take with VoiceRig master on. Drag right for drive and up for room.
+Try Radio comms and React to volume. The pad controls effects, not speaker identity.
+Live mode uses the same rack after isolation. Verify mute, resume and device
+changes before connecting a call. The preview uses the usual Studio application
+ID and virtual mic. The isolated data directory does not include existing AI models.
+Publishing the .NET project alone does not provision those models or native libraries.
 
-## Launch
-1. Start the background workers (optional — **PipeDown Studio** works immediately with the built-in CPU Cinematic DSP Rack, Emotion Gate, XY Morph Pad, Living Soundstage, and Smart Censor even before starting GPU workers):
-   ```bash
-   ./linux/voicerig_workers/start_workers.sh
-   ```
-   *(Point `LLM_MODEL` to your local Qwen3-8B or Qwen3-14B GGUF for Vulkan `llama-server` on the R9700.)*
-2. Launch **PipeDown Studio** as usual, click **VoiceRig** in the left sidebar (or **Open VoiceRig** on the Dashboard), and enable **VoiceRig Master**.
-3. Use **`Ctrl+Shift+D`** in-app — or bind `pipedown --stunt-double` in your desktop environment — to fire the **AI Vocal Stunt Double** anytime.
+## Integration status
+
+The dry leveler bypass flag defaults off. Engine telemetry includes in_db,
+out_db, gate, speaking and tse. No global biometric file is written. The live
+rack handles 480 and 512 samples and clears history on privacy transitions.
+The packaged app imports only the CPU rack from the VoiceRig package.
+
+Remaining overlay files are experimental source, excluded from the live path.
+The original worker setup and launcher are disabled. CUDA conversion lacks a
+model adapter, STT discards frames, and TTS and the local LLM are unverified.
+Do not rely on censoring, translation, rewriting, cloning or stunt double.
+No GPU lane or automatic worker fallback is enabled.

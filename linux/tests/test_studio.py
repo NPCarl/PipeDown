@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
@@ -45,7 +46,7 @@ class StudioTests(unittest.TestCase):
             log.append(args)
             if args[0]=='get-default-sink': return 'speakers'
             if args[0]=='load-module': return '99'
-            if args[-1]=='sources': return log[1][6].split('=')[1]
+            if args[-1]=='sources': return json.dumps([{'name': log[1][6].split('=')[1]}])
             if args[-1]=='modules': return '99 module-echo-cancel '+' '.join(log[1])
         with patch.object(audio,'pulse',pulse):
             with audio.echo_source('mic') as source:
