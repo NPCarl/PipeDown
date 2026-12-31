@@ -29,10 +29,18 @@ Publishing the .NET project alone does not provision those models or native libr
 The dry leveler bypass flag defaults off. Engine telemetry includes in_db,
 out_db, gate, speaking and tse. No global biometric file is written. The live
 rack handles 480 and 512 samples and clears history on privacy transitions.
-The packaged app imports only the CPU rack and profile importer from the VoiceRig package.
+The packaged app imports the CPU rack, local designer and profile importer from the VoiceRig package.
 
 Remaining overlay files are experimental source, excluded from the live path.
 The original worker setup and launcher are disabled. CUDA conversion lacks a
 model adapter, STT discards frames, and TTS and the local LLM are unverified.
 Do not rely on censoring, translation, rewriting, cloning or stunt double.
 No GPU lane or automatic worker fallback is enabled.
+
+## Prompt to DSP
+
+Use a local OpenAI-compatible llama-server on 127.0.0.1 port 8080 with model
+alias Qwen3-8B. Set VOICERIG_LLM_PORT and VOICERIG_LLM_MODEL to match your
+existing local server. No model is started automatically. Design sends only
+the description and control instructions. Apply updates drive, room, radio
+and volume reaction after validation. The master switch stays unchanged.

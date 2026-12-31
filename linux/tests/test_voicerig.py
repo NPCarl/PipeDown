@@ -92,3 +92,25 @@ class VoiceRigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 manager.import_zero_shot_wav(source)
             self.assertEqual(set(manager.root.iterdir()),before)
+
+    def test_local_design(self):
+        from voicerig.designer import design
+        import json
+        content = '{"drive":0.3,"room":0.27,"radio":true,"react":false}'
+        with patch('voicerig.designer.http.client.HTTPConnection') as connect:
+            response = connect.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = json.dumps({'choices':[{'message':{'content':content}}]}).encode()
+            self.assertEqual(design('payphone'),dict(RigDrive=.3,RigSpace=.27,RigRadio=True,RigReact=False))
+            self.assertEqual(connect.call_args.args[0],'127.0.0.1')
+            response.status = 302
+            with self.assertRaises(ValueError):
+                design('payphone')
+
+    def test_design_rejects_bad_values(self):
+        from voicerig.designer import parse_settings
+        for value in ('true','-1','NaN','1.1','"0.5"'):
+            with self.assertRaises(ValueError):
+                parse_settings('{"drive":'+value+',"room":0,"radio":true,"react":false}')
+        with self.assertRaises(ValueError):
+            parse_settings('{"drive":0,"room":0,"radio":true,"react":false,"RigOn":true}')

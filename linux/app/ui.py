@@ -466,6 +466,47 @@ class Panel(Adw.ApplicationWindow):
         choose.add_controller(drop)
         page.append(card(line('Drop audio here',choose),status))
 
+        prompt = Gtk.Entry(placeholder_text='1940s detective on a stormy payphone',hexpand=True,max_length=512)
+        feedback = hint('Sends only your description to the local LLM. Preview the values before applying.')
+        proposal = {}
+        def accept():
+            if proposal:
+                self.apply_values(proposal.copy())
+                pad.queue_draw()
+                clear()
+                feedback.set_text('Applied. VoiceRig master is unchanged.')
+        def clear(*_):
+            proposal.clear()
+            apply.set_sensitive(False)
+        def suggest():
+            text = prompt.get_text()
+            clear()
+            generate.set_sensitive(False)
+            prompt.set_sensitive(False)
+            feedback.set_text('Asking the local model…')
+            def complete(result,message):
+                generate.set_sensitive(True)
+                prompt.set_sensitive(True)
+                if result:
+                    proposal.update(result)
+                    apply.set_sensitive(True)
+                feedback.set_text(message)
+                return False
+            def worker():
+                try:
+                    from voicerig.designer import design
+                    result = design(text)
+                    summary = 'Drive {RigDrive:.2f} · Room {RigSpace:.2f} · Radio {RigRadio} · React {RigReact}'.format(**result)
+                    GLib.idle_add(complete,result,summary)
+                except Exception as exc:
+                    GLib.idle_add(complete,None,'No changes. Check the local LLM · '+str(exc)[:140])
+            threading.Thread(target=worker,daemon=True).start()
+        generate = btn('Design',suggest)
+        apply = btn('Apply',accept)
+        clear()
+        prompt.connect('changed',clear)
+        page.append(card(label('Prompt to DSP','heading'),box(prompt,generate,apply),feedback))
+
     def isolation(self):
         p = self.pages[3]
         self.identity = label('Start the AI engine to load profiles.','heading')
